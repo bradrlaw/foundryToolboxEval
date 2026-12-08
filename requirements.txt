@@ -1,12 +1,12 @@
 # Pinned, tested versions. pyproject.toml declares the same packages with looser ranges.
 assert-ai[azure-auth]==0.3.0
 mcp==2.3.0
-httpx2==2.16.0
-certifi==2026.10.19
+httpx2==2.18.0
+certifi==2026.11.20
 jsonschema==4.26.0
-azure-identity==1.27.0
+azure-identity==1.27.1
 python-dotenv==1.2.4
-opentelemetry-sdk==1.45.2
+opentelemetry-sdk==1.46.1
 azure-monitor-opentelemetry-exporter==1.0.0b59
 # Do not add azure-ai-projects: it needs openai>=3, which conflicts with assert-ai.
 
