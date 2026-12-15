@@ -10,3 +10,4 @@ results/*
 !results/.gitkeep
 config/*.local.json
 *.local.md
+sampleManualData/
