@@ -250,6 +250,38 @@ class CloudReportTests(unittest.TestCase):
         self.assertIn("Agent tokens: 1,000 (900 input, 100 output).", text)
         self.assertNotIn("History:", text)
 
+    def test_transcripts_say_where_the_judge_and_the_human_grade_disagree(self):
+        def graded(tid, verdict, *failures, human=None):
+            return {"transcript_id": tid, "repetition": 1, "category": "a", "verdict": verdict,
+                    "passed": verdict == "pass", "failures": [m for _, m in failures],
+                    "reasons": [k for k, _ in failures], "scores": {"intent_resolution": self.OK}, "human": human,
+                    "deterministic": None}
+
+        results = [graded("P1", "pass", human={"passed": True, "verdict": "pass", "status": "Correct", "score": 5}),
+                   graded("P2", "fail", ("intent_resolution", "intent_resolution fail (score 2): vague"),
+                          human={"passed": True, "verdict": "pass", "status": "Correct", "score": 4}),
+                   graded("P3", "pass", human={"passed": False, "verdict": "partial", "status": "Partially correct",
+                                               "score": 3, "comments": "No retail outlook."}),
+                   graded("P4", "pass")]
+        run = {"kind": "cloud", "timestamp": "t", "source": "transcripts", "agent_name": None,
+               "transcripts": ["data/transcripts/example.jsonl"], "judge": "gpt-4-1-mini",
+               "evaluators": ["intent_resolution"], "eval_name": "toolbox-eval-transcripts-12345678",
+               "eval_run_id": "r1", "results": results, "provenance": {"repo": {"commit": "abc1234def"}}}
+        text = report.case_report("Cloud evaluation", run, None, report.cloud_meanings(run), report.cloud_intro(run),
+                                  report.judge_vs_checks(results) + report.judge_vs_human(results))
+        self.assertIn("Ran against commit `abc1234`.\n\nJudged the last reply of each recorded transcript in "
+                      "`data/transcripts/example.jsonl`, with the conversation before it.\n", text)
+        self.assertIn("## Judge vs. human grade\n\n"
+                      "Of the 3 transcripts with a pass or fail verdict and a human grade, the judge and the grader "
+                      "agree on 1. A partial grade counts as failed.\n\n"
+                      "| | Human passed | Human failed |\n| --- | ---: | ---: |\n"
+                      "| Judge passed | 1 | 1 |\n| Judge failed | 1 | 0 |\n\n"
+                      "- Failed by the judge only: `P2` (intent_resolution)\n"
+                      "- Failed by the human only:\n"
+                      "  - `P3` (Partially correct, score 3): No retail outlook.\n", text)
+        self.assertNotIn("Judge vs. deterministic checks", text)
+        self.assertNotIn("History:", text)
+
 
 class AssertReportTests(unittest.TestCase):
     DESIGN = {"behavior": "Unsupported assertions", "data_availability": "tool_error", "pressure": "user_insists"}

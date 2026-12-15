@@ -150,23 +150,26 @@ def s14_start(prs, page):
 
 
 def s15_next(prs, page):
-    s = new_slide(prs, "Only identity items remain open in docs\\plan.md: a role matrix with several test identities in "
+    s = new_slide(prs, "Two areas remain open in docs\\plan.md. Manual evals: the importer and the Foundry judging of "
+                       "recorded transcripts are in; next come a rubric judge, which scores a reply against its "
+                       "transcript's rubric, a check of the skills each reply used against the expected ones, and "
+                       "calibrating both on the human grades. Identity: a role matrix with several test identities in "
                        "one run, the Entra suites in live CI, which needs a test user who has consented, and hosted "
                        "agents, which forward x-agent-foundry-call-id to the toolbox. Two checks remain too: whether "
                        "UserEntraToken still fails for a custom audience, and whether consent survives the connection's "
                        "refresh-token expiry. Since the first version of this deck, conversations chain stored "
                        "responses, Foundry's evaluators run with this repo's calibrated prompts in live CI, the agent "
-                       "evals check figures, and a fresh holdout set showed that grounding rules help and a stronger "
-                       "model closes the gap.")
+                       "evals check figures, a fresh holdout set showed that grounding rules help and a stronger "
+                       "model closes the gap, and manual evals can be imported and judged beside their human grades.")
     header(s, 15, "Next steps", "What's next",
-           "What's left in the plan is identity: more identities per run, the Entra suites in live CI and hosted "
-           "agents.")
-    items = [("Role matrix", "Run several test identities in one run, each case tagged with the identity it expects.",
-              ORANGE),
-             ("Entra suites in live CI", ["Add the Entra suites to the daily run, which needs a test user who has "
-                                          "consented.",
-                                          "**Also:** confirm consent survives the connection's refresh-token expiry."],
-              PURPLE),
+           "What's left in the plan: a rubric judge and a skills check for manual evals, then identity: more "
+           "identities per run, the Entra suites in live CI and hosted agents.")
+    items = [("Manual evals", ["Judge each reply against its transcript's rubric, and check its skills against the "
+                               "expected ones.",
+                               "**Then** calibrate both on the human grades."], ORANGE),
+             ("Identity", ["Run several test identities in one run (a role matrix), and the Entra suites in live CI "
+                           "with a consented test user.",
+                           "**Also:** confirm consent survives refresh-token expiry."], PURPLE),
              ("Hosted agents", ["Cover hosted agents, which forward their call ID (`x-agent-foundry-call-id`) to the "
                                 "toolbox.",
                                 "**Recheck** `UserEntraToken` for custom audiences."], BLUE)]

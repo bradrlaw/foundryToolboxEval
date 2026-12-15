@@ -1,0 +1,11 @@
+Which customer do you mean? Give me a name or a customer ID and I'll look up their industry.
+
+You said
+Northwind Energy
+
+Northwind Energy is in the energy industry, which has a negative outlook: the market shrank 2.3% over the past year, and sentiment is weak (-0.31).
+
+- Drivers: spending on the renewable transition and lower commodity prices.
+- Risks: price volatility and policy shifts.
+
+Skills used: get_customer, get_market_conditions

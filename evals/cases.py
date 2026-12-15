@@ -1,9 +1,10 @@
-"""Load and validate tool-test, agent-eval and evaluator-calibration JSONL files against the schemas in schemas/.
+"""Load and validate tool-test, agent-eval, evaluator-calibration and transcript JSONL files against the schemas in
+schemas/.
 
 The JSON Schemas carry the structural rules. Cross-field rules they cannot express clearly are
 checked here: fields a case's kind or pass_criteria ignores, settings that conflict (a must_not_call tool that is also
 expected, a max_tool_calls below the expected calls), duplicate ids, turn-number gaps, the regex syntax of `re:` params,
-and unknown {{caller.<field>}} placeholders.
+the order of a transcript's messages, and unknown {{caller.<field>}} placeholders.
 
 Any string in a case may use {{caller.oid}}, {{caller.tid}}, {{caller.name}} or {{caller.username}}; the
 runners replace them with the signed-in user's values (expand_caller) so per-user cases stay portable.
@@ -24,8 +25,10 @@ from jsonschema.validators import validator_for
 
 ROOT = Path(__file__).resolve().parent.parent
 SCHEMA_FILES = {"tool": "tool-test.schema.json", "agent": "agent-eval.schema.json",
-                "calibration": "evaluator-calibration.schema.json"}
-KIND_FOLDERS = {"tool-tests": "tool", "agent-evals": "agent", "evaluator-calibration": "calibration"}
+                "calibration": "evaluator-calibration.schema.json", "transcript": "transcript.schema.json"}
+KIND_FOLDERS = {"tool-tests": "tool", "agent-evals": "agent", "evaluator-calibration": "calibration",
+                "transcripts": "transcript"}
+ID_FIELDS = {"tool": "case_id", "calibration": "case", "transcript": "transcript_id"}
 
 COMMON_TOOL_FIELDS = {"case_id", "kind", "category", "notes"}
 TOOL_KIND_FIELDS = {
@@ -82,8 +85,8 @@ def _case_validator(kind: str) -> Draft202012Validator:
 
 
 def detect_kind(path: Path, first: object = None) -> str | None:
-    """'tool', 'agent' or 'calibration' from the folder name (data/tool-tests, data/agent-evals,
-    data/evaluator-calibration) or the first record."""
+    """'tool', 'agent', 'calibration' or 'transcript' from the folder name (data/tool-tests, data/agent-evals,
+    data/evaluator-calibration, data/transcripts) or the first record."""
     for part in reversed(path.resolve().parent.parts):
         if part in KIND_FOLDERS:
             return KIND_FOLDERS[part]
@@ -94,6 +97,8 @@ def detect_kind(path: Path, first: object = None) -> str | None:
             return "tool"
         if "expect" in first:
             return "calibration"
+        if "transcript_id" in first:
+            return "transcript"
     return None
 
 
@@ -141,8 +146,21 @@ def _agent_problems(case: dict) -> list[str]:
     return problems
 
 
+def _transcript_problems(case: dict) -> list[str]:
+    roles = [m["role"] for m in case["messages"]]
+    problems = []
+    if any(role == roles[i - 1] for i, role in enumerate(roles) if i):
+        problems.append("$.messages: user and assistant messages must take turns, starting with the user's")
+    elif roles[0] != "user" or roles[-1] != "assistant":
+        problems.append("$.messages: start with the user's message and end with the assistant reply that's judged")
+    problems += [f"$.messages[{i}].skills: only an assistant message reports skills"
+                 for i, m in enumerate(case["messages"]) if m["role"] == "user" and "skills" in m]
+    return problems
+
+
 # Cross-field rules by kind; the schema covers calibration cases.
-KIND_PROBLEMS: dict[str, Callable[[dict], list[str]]] = {"tool": _tool_problems, "agent": _agent_problems}
+KIND_PROBLEMS: dict[str, Callable[[dict], list[str]]] = {"tool": _tool_problems, "agent": _agent_problems,
+                                                         "transcript": _transcript_problems}
 
 
 def _strings(value: object, path: str = "$"):
@@ -226,8 +244,7 @@ def _identity(kind: str, case: object) -> tuple[str, object] | None:
     """
     if not isinstance(case, dict):
         return None
-    if kind in ("tool", "calibration"):
-        field = "case_id" if kind == "tool" else "case"
+    if field := ID_FIELDS.get(kind):
         case_id = case.get(field)
         return (field, case_id) if isinstance(case_id, str) else None
     conv, turn = case.get("conversation_id"), case.get("turn_number")
@@ -252,11 +269,20 @@ def _read_jsonl(path: Path) -> tuple[list[tuple[int, object]], list[str]]:
     return rows, problems
 
 
+def case_problems(kind: str, case: object) -> list[str]:
+    """What's wrong with one case of `kind`: its schema errors, or if it has none, the cross-field rules and
+    placeholders it breaks. Each problem starts with the JSON path."""
+    errors = sorted(_case_validator(kind).iter_errors(case), key=lambda e: e.json_path)
+    if errors:
+        return [format_error(e) for e in errors]
+    return KIND_PROBLEMS.get(kind, lambda c: [])(case) + _placeholder_problems(case)
+
+
 def check_files(paths: Iterable[Path | str], kind: str | None = None) -> tuple[dict[str, list[dict]], list[str]]:
     """Validate JSONL files. Returns the valid cases grouped by kind, and every problem found.
 
-    `kind` forces 'tool', 'agent' or 'calibration' for every file; otherwise each file's kind is detected.
-    Duplicate ids and turn gaps are checked across all files of the same kind.
+    `kind` forces 'tool', 'agent', 'calibration' or 'transcript' for every file; otherwise each file's kind is
+    detected. Duplicate ids and turn gaps are checked across all files of the same kind.
     """
     cases: dict[str, list[dict]] = defaultdict(list)
     problems: list[str] = []
@@ -272,14 +298,10 @@ def check_files(paths: Iterable[Path | str], kind: str | None = None) -> tuple[d
         if file_kind is None:
             problems.append(f"{path}: cannot tell what kind of cases these are; pass --kind")
             continue
-        validator = _case_validator(file_kind)
-        kind_problems = KIND_PROBLEMS.get(file_kind, lambda case: [])
         for n, case in rows:
             where = f"{path}:{n}"
-            errors = sorted(validator.iter_errors(case), key=lambda e: e.json_path)
-            problems += [f"{where}: {format_error(e)}" for e in errors]
-            if not errors:
-                problems += [f"{where}: {p}" for p in kind_problems(case) + _placeholder_problems(case)]
+            problems += [f"{where}: {p}" for p in case_problems(file_kind, case)]
+            if _case_validator(file_kind).is_valid(case):
                 cases[file_kind].append(case)
             identity = _identity(file_kind, case)
             if identity is None:

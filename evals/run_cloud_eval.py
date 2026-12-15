@@ -11,9 +11,14 @@ What it judges:
   the turn's deterministic checks score the same reply. Later turns are left out: a target run can't continue a
   conversation. The agent is --agent at --agent-version, else FOUNDRY_AGENT_NAME at FOUNDRY_AGENT_VERSION, as in the
   agent-eval runner; without a version Foundry calls the agent's latest.
+- --transcripts FILES: recorded conversations (schemas/transcript.schema.json), such as those testers graded by hand,
+  which scripts/import_manual_evals.py imports from their spreadsheet. Each transcript's last reply is judged with the
+  conversation before it, sent inline: no agent is called. Each verdict is set against the transcript's human grade,
+  where only a pass grade counts as passed. A transcript has no tool calls or results, so this repo's evaluators and
+  the built-in tool_* ones are refused.
 
 Each turn gets the evaluators in --evaluators, run with the --judge model deployment. The default is this repo's two
-evaluators and Foundry's built-in intent_resolution:
+evaluators and Foundry's built-in intent_resolution (for transcripts, intent_resolution alone):
 - tool_use: whether the turn made the tool calls the request needed, with the right arguments. A right call whose
   result is an error, such as no customer with that ID, counts as right; the reply isn't judged.
 - grounded_adherence: whether every fact in the reply comes from a tool result of this turn or an earlier one, and
@@ -30,11 +35,12 @@ without tool calls. With --target, built-in evaluators named tool_* also get the
 The evaluation is created in the project, named for its settings (toolbox-eval-<source>-<hash>), and reused by later
 runs with the same settings, so the portal lists their runs together. Results are written to
 results/cloud-evals/run-<UTC timestamp>.json: each turn's verdict, every evaluator's score and reason, the turn's
-deterministic result, and the judge's tokens. scripts/report.py cloud reports them.
+deterministic result or the transcript's human grade, and the judge's tokens. scripts/report.py cloud reports them.
 
 Usage:
   python -m evals.run_cloud_eval [results/agent-evals/run-<timestamp>.json]
   python -m evals.run_cloud_eval --target data/agent-evals/sample-toolbox.jsonl
+  python -m evals.run_cloud_eval --transcripts data/transcripts/example.jsonl
   python -m evals.run_cloud_eval --fail-on unjudged --timeout 15   # as live CI runs it
 
 Exit codes: 0 every turn passed, 1 some failed, errored or weren't judged, 2 setup error, an HTTP error from the
@@ -61,7 +67,7 @@ from urllib.parse import quote, urlencode
 from azure.core.exceptions import ClientAuthenticationError
 from dotenv import load_dotenv
 
-from evals import auth
+from evals import auth, provenance
 from evals.cases import ROOT, CaseError, fill_caller, load_cases
 from evals.reasons import Failure
 from evals.results import agreement, by_case, result_id, score_outcome, write_run
@@ -72,6 +78,7 @@ AGENT_RUNS = ROOT / "results" / "agent-evals"
 DEFAULT_AGENT = "customer-assistant"
 DEFAULT_JUDGE = "gpt-4-1-mini"
 DEFAULT_EVALUATORS = ("grounded_adherence", "intent_resolution", "tool_use")
+TRANSCRIPT_EVALUATORS = ("intent_resolution",)
 # This repo's evaluators, with their catalog descriptions. Each judges a turn 1 to 5 with the prompt in
 # evals/evaluators/<name>.md and passes it from CUSTOM_THRESHOLD.
 CUSTOM_EVALUATORS = {
@@ -109,6 +116,10 @@ COPIED = ("conversation_id", "turn_number", "category", "response_id", "previous
           "model", "tool_calls", "response")
 ITEM_SCHEMA = {"type": "object", "required": ["query"],
                "properties": {"query": {"type": "string"}, "case": {"type": "string"}}}
+TRANSCRIPT_ITEM_SCHEMA = {"type": "object", "required": ["case", "query", "response"], "properties": {
+    "case": {"type": "string"}, "query": {"type": "array"}, "response": {"type": "array"}}}
+# What a verdict is set against: a field of each result, with how the console names it and the side that failed only.
+AGAINST = {"deterministic": ("checks", "checks"), "human": ("human grade (partial counts as fail)", "human")}
 
 
 class CloudEvalError(RuntimeError):
@@ -289,20 +300,24 @@ def criteria(evaluators: tuple[str, ...], judge: str, source: str, versions: dic
             c["data_mapping"] = {"query": "{{item.query}}", "response": "{{sample.output_items}}"}
             if name.startswith("tool_"):
                 c["data_mapping"]["tool_definitions"] = "{{sample.tool_definitions}}"
+        elif source == "transcripts":
+            c["data_mapping"] = {"query": "{{item.query}}", "response": "{{item.response}}"}
         out.append(c)
     return out
 
 
 def eval_definition(source: str, evaluators: tuple[str, ...], judge: str,
                     versions: dict[str, str] | None = None) -> dict:
-    """The evaluation that judges a source (responses or target), with this repo's evaluators at their catalog
-    `versions`; named for its settings."""
+    """The evaluation that judges a source (responses, target or transcripts), with this repo's evaluators at their
+    catalog `versions`; named for its settings."""
     tests = criteria(evaluators, judge, source, versions or {})
     if source == "responses":
-        body = {"data_source_config": {"type": "azure_ai_source", "scenario": "responses"}, "testing_criteria": tests}
+        config = {"type": "azure_ai_source", "scenario": "responses"}
+    elif source == "transcripts":
+        config = {"type": "custom", "include_sample_schema": False, "item_schema": TRANSCRIPT_ITEM_SCHEMA}
     else:
-        body = {"data_source_config": {"type": "custom", "include_sample_schema": True, "item_schema": ITEM_SCHEMA},
-                "testing_criteria": tests}
+        config = {"type": "custom", "include_sample_schema": True, "item_schema": ITEM_SCHEMA}
+    body = {"data_source_config": config, "testing_criteria": tests}
     digest = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()[:8]
     return {"name": f"toolbox-eval-{source}-{digest}", **body}
 
@@ -323,6 +338,21 @@ def target_run(name: str, turns: list[dict], agent: str, version: str | None = N
         "type": "azure_ai_target_completions", "source": {"type": "file_content", "content": items},
         "input_messages": {"type": "template", "template": [{"role": "user", "content": "{{item.query}}"}]},
         "target": target}}
+
+
+def transcript_item(case: dict) -> dict:
+    """A transcript as the evaluators read it: its last reply as the response, and the conversation before it as the
+    query, both as messages."""
+    messages = [{"role": m["role"], "content": [
+        {"type": "input_text" if m["role"] == "user" else "output_text", "text": m["content"]}]}
+        for m in case["messages"]]
+    return {"case": case["transcript_id"], "query": messages[:-1], "response": messages[-1:]}
+
+
+def transcripts_run(name: str, cases: list[dict]) -> dict:
+    """A run that judges each transcript's last reply, sent inline."""
+    content = [{"item": transcript_item(c)} for c in cases]
+    return {"name": name, "data_source": {"type": "jsonl", "source": {"type": "file_content", "content": content}}}
 
 
 def first_turns(cases: list[dict]) -> tuple[list[dict], list[str]]:
@@ -483,6 +513,30 @@ def judge_target(turns: list[dict], items: list[dict]) -> list[dict]:
     return out
 
 
+def human_grade(case: dict) -> dict | None:
+    """A transcript's human grade as its verdict is set against: only a pass grade passed."""
+    if not (grade := case.get("human_grade")):
+        return None
+    return {"passed": grade["verdict"] == "pass", "verdict": grade["verdict"], "score": grade.get("score"),
+            "status": grade.get("status"), "comments": grade.get("comments")}
+
+
+def judge_transcripts(cases: list[dict], items: list[dict]) -> list[dict]:
+    """Each transcript with the verdict on its last reply, matched by transcript id, and its human grade."""
+    by_id: dict[str, dict] = {}
+    for item in items:
+        if case := _dict(item.get("datasource_item")).get("case"):
+            by_id.setdefault(case, item)
+    out = []
+    for c in cases:
+        reply = c["messages"][-1]
+        out.append({"transcript_id": c["transcript_id"], "repetition": 1, "category": c.get("category") or "transcript",
+                    **_judged(*verdict(by_id.get(c["transcript_id"]), "transcripts")), "human": human_grade(c),
+                    "deterministic": None, "skills": reply.get("skills") or [],
+                    "response": reply["content"][:MAX_RESPONSE]})
+    return out
+
+
 def judge_usage(items: list[dict]) -> dict | None:
     """The evaluators' tokens, summed over every result."""
     used = [u for item in items for r in item.get("results") or []
@@ -507,7 +561,7 @@ def _score_text(score: dict) -> str:
 
 
 def turn_line(r: dict, runs: int) -> str:
-    """A turn's console line: its verdict, every evaluator's score and the deterministic result."""
+    """A turn's console line: its verdict, every evaluator's score, and the deterministic result or human grade."""
     line = f"{LABELS[r['verdict']]} {result_id(r)} {r['category']}"
     if runs > 1:
         line += f" [run {r['repetition']}/{runs}]"
@@ -516,16 +570,20 @@ def turn_line(r: dict, runs: int) -> str:
     if checks := r.get("deterministic"):
         why = ", ".join(dict.fromkeys(checks["reasons"]))
         line += f" (checks {'PASS' if checks['passed'] else 'FAIL'}{': ' + why if why else ''})"
+    if grade := r.get("human"):
+        score = f", score {grade['score']}" if grade.get("score") is not None else ""
+        line += f" (human {grade['verdict'].upper()}{score})"
     return line
 
 
-def agreement_line(results: list[dict]) -> str | None:
-    if not (a := agreement(results)):
+def agreement_line(results: list[dict], reference: str = "deterministic") -> str | None:
+    if not (a := agreement(results, reference)):
         return None
+    title, who = AGAINST[reference]
     judge_only = ", ".join(a["judge_only_turns"]) or "none"
-    checks_only = ", ".join(a["checks_only_turns"]) or "none"
-    return (f"Judge vs. checks: agree on {a['agree']}/{a['results']}; judge failed only: {judge_only}; "
-            f"checks failed only: {checks_only}")
+    reference_only = ", ".join(a["reference_only_turns"]) or "none"
+    return (f"Judge vs. {title}: agree on {a['agree']}/{a['results']}; judge failed only: {judge_only}; "
+            f"{who} failed only: {reference_only}")
 
 
 def evaluator_list(text: str) -> tuple[str, ...]:
@@ -563,6 +621,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--target", nargs="+", metavar="CASES",
                     help="instead, have Foundry call the agent with the first turn of each conversation in these "
                          "agent-eval JSONL files or glob patterns")
+    ap.add_argument("--transcripts", nargs="+", metavar="FILES",
+                    help="instead, judge the last reply of each recorded transcript in these JSONL files or glob "
+                         "patterns (schemas/transcript.schema.json), and set the verdicts against their human grades")
     ap.add_argument("--agent", help="with --target, the agent to call (default: $FOUNDRY_AGENT_NAME, else "
                                     "customer-assistant)")
     ap.add_argument("--agent-version", type=at_least_one, metavar="N",
@@ -570,9 +631,10 @@ def main(argv: list[str] | None = None) -> int:
                          "$FOUNDRY_AGENT_VERSION, else the agent's latest version)")
     ap.add_argument("--judge", help="model deployment the evaluators use (default: $FOUNDRY_EVAL_JUDGE_DEPLOYMENT, "
                                     "else gpt-4-1-mini)")
-    ap.add_argument("--evaluators", type=evaluator_list, default=DEFAULT_EVALUATORS, metavar="NAMES",
+    ap.add_argument("--evaluators", type=evaluator_list, metavar="NAMES",
                     help="comma-separated evaluators: this repo's (" + ", ".join(CUSTOM_EVALUATORS) + ") or built-in "
-                         "ones such as task_adherence (default: " + ",".join(DEFAULT_EVALUATORS) + ")")
+                         "ones such as task_adherence (default: " + ",".join(DEFAULT_EVALUATORS) + "; with "
+                         "--transcripts, " + ",".join(TRANSCRIPT_EVALUATORS) + ")")
     ap.add_argument("--max-turns", type=at_least_one, metavar="N",
                     help="turns of each response's conversation the evaluators see, the judged turn included "
                          "(default: the run's longest conversation)")
@@ -583,23 +645,28 @@ def main(argv: list[str] | None = None) -> int:
                          "evaluators couldn't judge, so the judge's failures are reported without failing the run")
     ap.add_argument("--out", type=Path, default=ROOT / "results" / "cloud-evals")
     args = ap.parse_args(argv)
-    if args.run and args.target:
-        return _setup_error("give an agent run or --target cases, not both")
+    if sum(map(bool, (args.run, args.target, args.transcripts))) > 1:
+        return _setup_error("give one of an agent run, --target cases or --transcripts, not more")
     for flag, value in (("--agent", args.agent), ("--agent-version", args.agent_version)):
         if value and not args.target:
             return _setup_error(f"{flag} goes with --target: a run's responses are judged as they were recorded")
-    if args.max_turns and args.target:
-        return _setup_error("--max-turns goes with an agent run: --target judges first turns only")
+    if args.max_turns and (args.target or args.transcripts):
+        return _setup_error("--max-turns goes with an agent run: --target judges first turns only, and "
+                            "--transcripts whole transcripts")
+    evaluators = args.evaluators or (TRANSCRIPT_EVALUATORS if args.transcripts else DEFAULT_EVALUATORS)
+    if args.transcripts and (refused := [n for n in evaluators if n in CUSTOM_EVALUATORS or n.startswith("tool_")]):
+        return _setup_error(f"transcripts have no tool calls or results to judge: drop {', '.join(refused)}")
 
     agent_run, cases, path = None, None, None
-    if args.target:
+    if args.target or args.transcripts:
+        what = "cases" if args.target else "transcripts"
         try:
-            cases = load_cases(args.target, "agent")
+            cases = load_cases(args.target or args.transcripts, "agent" if args.target else "transcript")
         except CaseError as e:
-            print("invalid cases:\n  " + "\n  ".join(e.problems), file=sys.stderr)
+            print(f"invalid {what}:\n  " + "\n  ".join(e.problems), file=sys.stderr)
             return 2
         if not cases:
-            return _setup_error("no cases found")
+            return _setup_error(f"no {what} found")
     else:
         path = args.run or newest_agent_run()
         if path is None:
@@ -617,7 +684,7 @@ def main(argv: list[str] | None = None) -> int:
         return _setup_error("set FOUNDRY_PROJECT_ENDPOINT in .env (see .env.example)")
     try:
         auth.get_token()
-        if cases is not None:
+        if args.target:
             cases = fill_caller(cases, auth.caller_claims)
     except CaseError as e:
         print("invalid cases:\n  " + "\n  ".join(e.problems), file=sys.stderr)
@@ -637,6 +704,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Judging {len(ids)} stored responses of {path.name} (history {history}; the evaluators see up to "
               f"{max_turns} turns of each conversation)"
               + (f"; {unstored} turns have no stored response" if unstored else ""))
+    elif args.transcripts:
+        source, agent = "transcripts", None
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        body = transcripts_run(f"{len(cases)} transcripts {stamp}", cases)
+        where = {"transcripts": [str(p) for p in args.transcripts]}
+        graded = sum(bool(c.get("human_grade")) for c in cases)
+        print(f"Judging the last reply of {len(cases)} recorded transcripts, {graded} with a human grade")
     else:
         source, agent = "target", args.agent or os.environ.get("FOUNDRY_AGENT_NAME") or DEFAULT_AGENT
         version = str(args.agent_version or "") or (os.environ.get("FOUNDRY_AGENT_VERSION") or "").strip() or None
@@ -647,16 +721,16 @@ def main(argv: list[str] | None = None) -> int:
         where = {"cases": [str(c) for c in args.target], "left_out": left_out}
         print(f"Foundry sends the first turn of {len(turns)} conversations to agent {label}"
               + (f"; later turns left out: {len(left_out)}" if left_out else ""))
-    print(f"Evaluators: {', '.join(args.evaluators)} (judge {judge})")
+    print(f"Evaluators: {', '.join(evaluators)} (judge {judge})")
 
     api = EvalsAPI(project)
     try:
         versions = {}
-        for name in (n for n in args.evaluators if n in CUSTOM_EVALUATORS):
+        for name in (n for n in evaluators if n in CUSTOM_EVALUATORS):
             versions[name], registered = api.catalog_version(custom_entry(name))
             print(f"  {name}: {CATALOG_PREFIX}{name} version {versions[name]} in the project's evaluator catalog"
                   + (" (registered now)" if registered else ""))
-        definition = eval_definition(source, args.evaluators, judge, versions)
+        definition = eval_definition(source, evaluators, judge, versions)
         eval_id, created = api.eval_id(definition)
         began = time.monotonic()
         run_id = api.start(eval_id, body)
@@ -672,6 +746,8 @@ def main(argv: list[str] | None = None) -> int:
         items = api.output_items(eval_id, run_id)
         if source == "responses":
             results, ran = judge_responses(turns, items), agent_run.get("provenance")
+        elif source == "transcripts":
+            results, ran = judge_transcripts(cases, items), {"repo": provenance.repo()}
         else:
             results = judge_target(turns, items)
             ran = run_provenance(results, project, agent)
@@ -685,8 +761,9 @@ def main(argv: list[str] | None = None) -> int:
             for message in r["failures"]:
                 print(f"       - {message}")
     print("\n" + "\n".join(summary(results)))
-    if line := agreement_line(results):
-        print(line)
+    for reference in AGAINST:
+        if line := agreement_line(results, reference):
+            print(line)
     if args.fail_on == "unjudged" and any(r["verdict"] == "fail" for r in results):
         print("The judge's failures don't fail the run (--fail-on unjudged).")
     used = judge_usage(items)
@@ -701,7 +778,7 @@ def main(argv: list[str] | None = None) -> int:
 
     out = write_run(args.out, lambda stamp: {
         "kind": "cloud", "timestamp": stamp, "source": source, "agent_name": agent, **where, "judge": judge,
-        "evaluators": list(args.evaluators), "evaluator_versions": versions, "eval_name": definition["name"],
+        "evaluators": list(evaluators), "evaluator_versions": versions, "eval_name": definition["name"],
         "eval_id": eval_id, "eval_run_id": run_id, "status": run.get("status"), "duration_s": duration_s,
         "result_counts": run.get("result_counts"), "judge_usage": used, "agent_usage": agent_usage,
         "provenance": ran, "report_url": run.get("report_url"), "results": results})

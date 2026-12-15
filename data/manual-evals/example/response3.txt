@@ -1,0 +1,7 @@
+Healthcare has a positive outlook: the market grew 5.4% over the past year, driven by an aging population, digital health adoption and stable reimbursement. Watch regulatory scrutiny and staffing costs.
+
+I couldn't get market data for retail, so I can't compare the two industries.
+
+Skills used
+
+get_market_conditions

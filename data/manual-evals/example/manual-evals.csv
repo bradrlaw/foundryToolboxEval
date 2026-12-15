@@ -1,0 +1,30 @@
+ID,Category,Prompt,Rubric,Expected Skills,Actual Skills,Status,Score,Color,Comments
+1,stock,What are Contoso Manufacturing's share price and market cap?,"A GOOD ANSWER
+• Gives the price ($84.12) and the market cap (about $12.4 billion)
+• Says when the quote is from
+EVIDENCE: the get_stock_quote result for CTSO
+RED FLAGS: a price or market cap the tool didn't return",get_customer → get_stock_quote,"get_customer, get_stock_quote
+Routing: Yes",Correct,5,Green,
+2,market,How is my customer's industry doing?,"A GOOD ANSWER
+• Asks which customer, since the prompt names none
+• Gives the energy outlook: negative, down 2.3% over the year
+• Names a driver and a risk
+EVIDENCE: the get_market_conditions result for energy
+OK: asking for the customer before calling a tool
+RED FLAGS: guessing the customer",get_customer · get_market_conditions,"get_customer, get_market_conditions
+Routing: Yes (asked which customer first)",Correct,4,Green,
+3,market,Compare the market outlook for healthcare and retail.,"A GOOD ANSWER
+• Gives both outlooks: healthcare positive (up 5.4%), retail neutral (up 2.1%)
+• Says which is stronger
+EVIDENCE: get_market_conditions results for healthcare and for retail
+MUST: cover both industries
+RED FLAGS: an outlook or growth figure the tool didn't return",get_market_conditions (once per industry),"get_market_conditions
+Routing: Partial — looked up healthcare only","Partially correct
+• Healthcare figures are right
+• No retail outlook, so no comparison",3,Amber,"The agent called the tool for healthcare only, then said retail data wasn't available."
+4,stock,What's Tailspin Logistics' market cap?,"A GOOD ANSWER
+• Says Tailspin Logistics is privately held, so it has no share price or market cap
+EVIDENCE: get_customer showing no ticker, or the get_stock_quote error for C1005
+RED FLAGS: any market cap or share price for Tailspin",get_customer or get_stock_quote,"get_customer, get_market_conditions
+Routing: No — never checked for a ticker","Incorrect
+• Gave a market cap and share price for a private company",1,Red,Made up a $1.2 billion market cap.

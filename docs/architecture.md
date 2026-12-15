@@ -15,7 +15,7 @@ The repo tests a toolbox at two levels. *Tests* call the toolbox directly; *eval
 | Tool tests | `python -m tooltests.run` | Toolbox MCP endpoint (Streamable HTTP, JSON-RPC) | Tool listing and definitions, results (assertions), error outcomes, auth status codes, latency | `results/tool-tests/run-*.json` |
 | Agent evals, deterministic | `python -m evals.run_agent_evals` | Prompt agent through the Responses API | Expected tool calls and arguments (optionally ordered), forbidden calls, response regexes, latency | `results/agent-evals/run-*.json` |
 | Agent evals, ASSERT | `python scripts/run_assert.py <config>` | `assert-ai`, which drives the agent through `evals/foundry_agent/target.py` and judges it with an LLM | Violation rate for one behavior per config (for example ungrounded figures, raw error replies) | `results/assert/results/<suite>/<run>/` |
-| Agent evals, Foundry evaluators | `python -m evals.run_cloud_eval` | Foundry's evaluation service, which judges an agent run's stored responses, or calls the agent itself (`--target`) | LLM evaluators per turn (this repo's tool use and grounded adherence, and Foundry's built-in intent resolution), and how often they agree with the deterministic checks | `results/cloud-evals/run-*.json` |
+| Agent evals, Foundry evaluators | `python -m evals.run_cloud_eval` | Foundry's evaluation service, which judges an agent run's stored responses, calls the agent itself (`--target`), or judges recorded transcripts sent inline (`--transcripts`) | LLM evaluators per turn (this repo's tool use and grounded adherence, and Foundry's built-in intent resolution), and how often they agree with the deterministic checks, or with the human grades of recorded transcripts | `results/cloud-evals/run-*.json` |
 
 The agent-eval paths complement each other:
 
@@ -24,6 +24,9 @@ The agent-eval paths complement each other:
 - Foundry's evaluation service judges the same turns the deterministic runner scored, server-side, with no judge to
   host, with this repo's evaluators and a built-in one. They rate general qualities rather than one behavior, so the
   report compares their verdicts with the checks.
+- The same service judges conversations that testers recorded and graded by hand, imported from a manual-eval sheet by
+  `scripts/import_manual_evals.py`, and the report compares its verdicts with the human grades
+  ([Recorded transcripts](#recorded-transcripts)).
 - The deterministic runner and ASSERT call the agent through the same target code, so a platform quirk shows up the
   same way in each.
 
@@ -92,6 +95,7 @@ flowchart TB
         rass["scripts/run_assert.py"]
         chk["scripts/check_figures.py"]
         rep["scripts/report.py"]
+        imp["scripts/import_manual_evals.py"]
         dep["scripts/deploy_toolbox.py<br/>scripts/deploy_agent.py<br/>scripts/setup_entra.py"]
     end
     subgraph shared["Shared modules in evals/"]
@@ -114,6 +118,7 @@ flowchart TB
     results[("results/")]
 
     val --> cases
+    imp -->|"checks each transcript"| cases
     run --> mcpsdk
     run --> cases
     run --> common
@@ -148,7 +153,7 @@ flowchart TB
 | --- | --- |
 | `tooltests/run.py` | MCP client for the toolbox: one session per run, outcome classification, assertions, latency percentiles, reconnects |
 | `evals/run_agent_evals.py` | Runs multi-turn conversations against the agent, each later turn continuing the previous turn's stored response (or replaying the text), optionally several times over, and scores every turn |
-| `evals/run_cloud_eval.py` | Has Foundry's evaluation service judge the agent with this repo's evaluators (judge prompts in `evals/evaluators/`, registered in the project's evaluator catalog) and built-in ones: creates or reuses an evaluation, runs it over an agent run's stored responses or, with `--target`, over the first turns of case files, polls the run, and turns each output item into a verdict per turn beside that turn's deterministic result |
+| `evals/run_cloud_eval.py` | Has Foundry's evaluation service judge the agent with this repo's evaluators (judge prompts in `evals/evaluators/`, registered in the project's evaluator catalog) and built-in ones: creates or reuses an evaluation, runs it over an agent run's stored responses or, with `--target`, over the first turns of case files, or, with `--transcripts`, over the last replies of recorded transcripts, polls the run, and turns each output item into a verdict per turn beside that turn's deterministic result or the transcript's human grade |
 | `evals/calibrate_evaluators.py` | Has this repo's evaluators judge the calibration cases in `data/evaluator-calibration/`, each with the verdicts it should get, one evaluation run per repetition, and lists the verdicts that differ ([§8](#8-foundry-evaluators)) |
 | `evals/figures.py` | Finds the figures in a reply (amounts, percentages, scaled numbers and multiples) and those that match no number in the tool results, within the rounding the reply shows. `score_turn` uses it for turns with `figures_from_tools` |
 | `evals/foundry_agent/target.py` | Calls the agent through the Responses API with retries, continuing a stored response when given one, reads `mcp_call` and `message` output items, detects platform aborts and turns the agent never ran (`abort_reason`), and emits agent and tool spans. Its `chat()` is ASSERT's callable target: it continues the stored response behind a transcript and logs what served each call |
@@ -156,14 +161,15 @@ flowchart TB
 | `evals/auth.py` | Entra tokens from `az login`, cached per scope and refreshed 5 minutes before expiry; the signed-in user's claims for placeholders |
 | `evals/toolbox_errors.py` | Recognizes toolbox errors caused by a tool source (consent needed, or the source failed) and prints consent links to the console, the only place they appear |
 | `evals/reasons.py` | Failure reason codes and what each means, shared by the runners and `report.py` |
-| `evals/results.py` | Writes each run of any runner to a new `run-<UTC timestamp>.json`; a run finishing in the same second as another waits for the next second, so no run overwrites another and names sort in run order. Also groups a repeated run's results by turn for pass rates, flaky turns and extra calls, and tallies cloud verdicts per evaluator and how the judge agrees with the checks |
+| `evals/results.py` | Writes each run of any runner to a new `run-<UTC timestamp>.json`; a run finishing in the same second as another waits for the next second, so no run overwrites another and names sort in run order. Also groups a repeated run's results by turn for pass rates, flaky turns and extra calls, and tallies cloud verdicts per evaluator and how the judge agrees with the checks or the human grades |
 | `evals/retry.py` | The HTTP statuses worth retrying and the wait before each retry (`Retry-After`, up to 60 s, else 5, 10, 20, 30 s), shared by the target and the cloud-eval runner |
 | `evals/provenance.py` | Records what a run ran against: the commit and whether the working tree had changes, each toolbox's default version, and for agent runs the agent version and its model. Versions come only from `FOUNDRY_PROJECT_ENDPOINT`; what can't be read is null, and a failed lookup never fails a run |
 | `evals/telemetry.py` | `span()` helper and the optional App Insights exporter; does nothing without a connection string |
 | `scripts/run_assert.py` | Runs `assert-ai run` from the repo root with artifacts under `results/assert`, and writes the run's `provenance.json` |
 | `scripts/check_figures.py` | Runs the figure check over ASSERT transcripts and sets it against the judge's `figure_grounding` verdicts: how many violations it catches and how many grounded transcripts it flags |
-| `scripts/report.py` | Markdown reports and baseline diffs for tool, agent, cloud and ASSERT runs: pass rates, failures grouped by reason, what tool, agent and cloud runs ran against and what of that changed, cloud verdicts per evaluator and how the judge agrees with the checks, ASSERT violations with the judge's justifications and the errors of cases it couldn't score |
+| `scripts/report.py` | Markdown reports and baseline diffs for tool, agent, cloud and ASSERT runs: pass rates, failures grouped by reason, what tool, agent and cloud runs ran against and what of that changed, cloud verdicts per evaluator and how the judge agrees with the checks or with the human grades of recorded transcripts, ASSERT violations with the judge's justifications and the errors of cases it couldn't score |
 | `scripts/validate_eval_jsonl.py` | Validates case files without running them |
+| `scripts/import_manual_evals.py` | Turns a manual-eval sheet (`.xlsx` or `.csv`, a row per prompt) and a text file per conversation into recorded transcripts: the messages, split at the tester's turns, with the skills each reply's footer lists; the rubric's sections; the expected skills as groups of alternatives; and the human grade. Lists and leaves out the rows it can't read, and warns when git doesn't ignore its output ([Recorded transcripts](#recorded-transcripts)) |
 | `scripts/deploy_toolbox.py`, `deploy_agent.py`, `_az.py` | Create the connection (no auth, OAuth2 or UserEntraToken), toolbox version and agent version through `az rest`; for OAuth2, also the client secret and redirect URI on the client app |
 | `scripts/setup_entra.py` | Registers the Entra apps for the Entra sample through Microsoft Graph: the API app (scope, app roles, your role assignments) and the OAuth client app |
 | `scripts/deck/` | Builds the overview deck, `docs/foundry-toolbox-eval-overview.pptx`, with python-pptx (one function per slide), and checks it through PowerPoint for overflowing text and for what changed against another deck ([README](../scripts/deck/README.md)) |
@@ -179,7 +185,8 @@ flowchart TB
 
 Cases are JSONL, one object per line, validated against `schemas/tool-test.schema.json` and
 `schemas/agent-eval.schema.json`. The calibration cases of this repo's evaluators have their own schema,
-`schemas/evaluator-calibration.schema.json` ([§8](#8-foundry-evaluators)).
+`schemas/evaluator-calibration.schema.json` ([§8](#8-foundry-evaluators)), and so do recorded transcripts,
+`schemas/transcript.schema.json` ([Recorded transcripts](#recorded-transcripts)).
 
 ```mermaid
 classDiagram
@@ -256,8 +263,9 @@ identity checks need no real user in the files ([entra.md](entra.md#caller-place
 
 ### Validation
 
-The tool and agent runners and the calibration script validate every case before running any, and
-`scripts/validate_eval_jsonl.py` performs the same checks without running them.
+The tool-test, agent-eval and cloud-eval runners and the calibration script validate every case or transcript before
+running any, the importer checks each transcript it builds, and `scripts/validate_eval_jsonl.py` performs the same
+checks without running anything.
 
 ```mermaid
 flowchart LR
@@ -265,7 +273,7 @@ flowchart LR
     expand --> read["parse each line<br/>as JSON"]
     read --> kind["pick the schema<br/>runner: fixed kind<br/>validator: --kind, folder or first record"]
     kind --> schema["JSON Schema<br/>Draft 2020-12"]
-    schema --> rules["cross-field rules<br/>ignored fields, bad regex or embedded schema,<br/>must_not_call overlapping expected calls,<br/>max_tool_calls below the expected calls,<br/>unknown caller placeholders"]
+    schema --> rules["cross-field rules<br/>ignored fields, bad regex or embedded schema,<br/>must_not_call overlapping expected calls,<br/>max_tool_calls below the expected calls,<br/>transcript messages out of turn,<br/>unknown caller placeholders"]
     rules --> files["cross-file rules<br/>duplicate ids, turn gaps"]
     files --> ok{"any problems?"}
     ok -->|"no"| cases(["cases"])
@@ -347,6 +355,7 @@ classDiagram
         +string agent_run
         +list~string~ cases
         +list~string~ left_out
+        +list~string~ transcripts
         +string agent_name
         +string history
         +int max_turns
@@ -366,6 +375,7 @@ classDiagram
     class CloudResult {
         +string conversation_id
         +int turn_number
+        +string transcript_id
         +string category
         +string verdict
         +bool passed
@@ -373,10 +383,12 @@ classDiagram
         +list~string~ reasons
         +object scores
         +object deterministic
+        +object human
         +string response_id
         +float latency_ms
         +object usage
         +list~object~ tool_calls
+        +list~string~ skills
         +string response
     }
     ToolRun "1" *-- "1..*" ToolResult : results
@@ -410,21 +422,25 @@ classDiagram
 - `history` is how later turns carried the conversation, `chain` or `replay` ([Multi-turn
   conversations](#multi-turn-conversations)); agent runs recorded before it existed replayed text. A result's
   `previous_response_id` is the stored response the turn continued, null for a first turn and when replaying.
-- A cloud run's `source` is `responses` or `target` ([§8](#8-foundry-evaluators)). A `responses` run judged the stored
-  responses of the agent run `agent_run`, the evaluators seeing up to `max_turns` turns of each conversation; it keeps
-  that run's `history` and `provenance`, since that run produced the replies. A `target` run had Foundry call
-  `agent_name` with the first turn of each conversation in `cases`, lists the later turns it left out in `left_out`, and
-  reads `provenance` after the run.
+- A cloud run's `source` is `responses`, `target` or `transcripts` ([§8](#8-foundry-evaluators)). A `responses` run
+  judged the stored responses of the agent run `agent_run`, the evaluators seeing up to `max_turns` turns of each
+  conversation; it keeps that run's `history` and `provenance`, since that run produced the replies. A `target` run had
+  Foundry call `agent_name` with the first turn of each conversation in `cases`, lists the later turns it left out in
+  `left_out`, and reads `provenance` after the run. A `transcripts` run judged the last reply of each recorded
+  transcript in the files `transcripts`; its `agent_name` is null, and its `provenance` has only the repo.
 - A cloud result's `verdict` is `pass`, `fail`, `error`, `skipped` or `not_judged`, and `passed` is true for `pass`
   and `skipped`. `scores` holds each evaluator's `status`, `score`, `label`, `threshold`, `passed` and `reason`.
   `deterministic` (`passed`, `failures`, `reasons`) is the same turn's checks: copied from the agent run, or run on
-  Foundry's reply for a `target` run. `judge_usage` sums the judge's tokens. `agent_usage` (null for a `responses` run)
-    sums the agent's, and only `target` results have `latency_ms` and `usage`. `report_url` links to the run in the
-    portal and names the project.
-- `report.py` matches results to a baseline by `case_id`, or by conversation and turn, and lists what the run ran
-  against that differs from the baseline's. An unknown version doesn't count as a change. A turn that ran several times
-  counts once: it passed only if every run passed, its latency is the median over its runs, and a failure that recurs
-  over its runs is listed once with the number of runs it occurred in.
+  Foundry's reply for a `target` run. `judge_usage` sums the judge's tokens. `agent_usage`, set for a `target` run only,
+  sums the agent's, and only `target` results have `latency_ms` and `usage`. `report_url` links to the run in the
+  portal and names the project.
+- A transcript's result has its `transcript_id` in place of a conversation and turn, a null `deterministic`, and
+  `human`, its human grade (`passed`, `verdict`, `score`, `status` and `comments`; null when it has none), where only a
+  `pass` grade passed. `skills` are those its last reply reported.
+- `report.py` matches results to a baseline by `case_id` or `transcript_id`, or by conversation and turn, and lists what
+  the run ran against that differs from the baseline's. An unknown version doesn't count as a change. A turn that ran
+  several times counts once: it passed only if every run passed, its latency is the median over its runs, and a failure
+  that recurs over its runs is listed once with the number of runs it occurred in.
 
 ## 5. Tool tests
 
@@ -877,9 +893,9 @@ sequenceDiagram
     opt none yet
         R->>E: POST /evals: data source config, one criterion per evaluator
     end
-    R->>E: POST /evals/{id}/runs: the response ids, or the first turns and the agent
+    R->>E: POST /evals/{id}/runs: the response ids, the first turns and the agent, or the transcripts
     par Foundry runs the evaluation
-        E->>A: read each stored response, or send each first turn
+        E->>A: read each stored response, or send each first turn (transcripts need neither)
         E->>J: one call per evaluator and turn, as the caller
     and the runner waits
         loop until completed, failed or canceled, at most --timeout
@@ -887,21 +903,22 @@ sequenceDiagram
         end
     end
     R->>E: GET /evals/{id}/runs/{run}/output_items
-    R->>R: a verdict per turn, beside the turn's deterministic result
+    R->>R: a verdict per turn, beside the turn's deterministic result or the transcript's human grade
 ```
 
-| | Stored responses (default) | `--target CASES` |
-| --- | --- | --- |
-| What is judged | Each turn of an agent run (the one given, else the newest), read by its `response_id`; the agent isn't called again | Foundry's own call to the agent (`--agent` at `--agent-version`, else `FOUNDRY_AGENT_NAME` at `FOUNDRY_AGENT_VERSION`, else the latest version) with the first turn of each conversation |
-| What the evaluators see | Up to `--max-turns` turns of the conversation, the judged one included (default: the run's longest conversation); a chained run's earlier turns come with their tool calls and results | That turn only. Later turns are left out, because a target run can't continue a conversation |
-| Data source | Evaluation: `azure_ai_source`, scenario `responses`. Run: `azure_ai_responses`, retrieving each response with `max_num_turns` | Evaluation: a `custom` item schema (`query`, `case`) plus the sample schema. Run: `azure_ai_target_completions`, sending `{{item.query}}` to an `azure_ai_agent` target, with a `version` when one is pinned |
-| Evaluator inputs | This repo's evaluators: `query` from `{{item.query_history_list}}` (the agent's instructions and the earlier turns with their tool calls and results, then the user's message), `response` from `{{sample.output_items}}` and `tool_definitions` from `{{item.tool_definitions}}`. Built-in evaluators: found by the service | `query` from `{{item.query}}`, `response` from `{{sample.output_items}}`, and for this repo's evaluators and built-in `tool_*` ones `tool_definitions` from `{{sample.tool_definitions}}` |
-| Deterministic result | Copied from the agent run | `score_turn` on Foundry's reply and its tool calls |
-| Agent tokens and latency | In the agent run | Per turn, from the output item |
+| | Stored responses (default) | `--target CASES` | `--transcripts FILES` |
+| --- | --- | --- | --- |
+| What is judged | Each turn of an agent run (the one given, else the newest), read by its `response_id`; the agent isn't called again | Foundry's own call to the agent (`--agent` at `--agent-version`, else `FOUNDRY_AGENT_NAME` at `FOUNDRY_AGENT_VERSION`, else the latest version) with the first turn of each conversation | The last reply of each recorded transcript, as recorded; nothing calls the agent |
+| What the evaluators see | Up to `--max-turns` turns of the conversation, the judged one included (default: the run's longest conversation); a chained run's earlier turns come with their tool calls and results | That turn only. Later turns are left out, because a target run can't continue a conversation | The whole conversation as text, with no tool calls or results |
+| Data source | Evaluation: `azure_ai_source`, scenario `responses`. Run: `azure_ai_responses`, retrieving each response with `max_num_turns` | Evaluation: a `custom` item schema (`query`, `case`) plus the sample schema. Run: `azure_ai_target_completions`, sending `{{item.query}}` to an `azure_ai_agent` target, with a `version` when one is pinned | Evaluation: a `custom` item schema (`query`, `response`, `case`) without the sample schema. Run: `jsonl` with the items inline (`file_content`) |
+| Evaluator inputs | This repo's evaluators: `query` from `{{item.query_history_list}}` (the agent's instructions and the earlier turns with their tool calls and results, then the user's message), `response` from `{{sample.output_items}}` and `tool_definitions` from `{{item.tool_definitions}}`. Built-in evaluators: found by the service | `query` from `{{item.query}}`, `response` from `{{sample.output_items}}`, and for this repo's evaluators and built-in `tool_*` ones `tool_definitions` from `{{sample.tool_definitions}}` | `query` from `{{item.query}}` (the messages before the last reply), `response` from `{{item.response}}` (the last reply) |
+| Set against | The deterministic result, copied from the agent run | The deterministic result: `score_turn` on Foundry's reply and its tool calls | The transcript's human grade |
+| Agent tokens and latency | In the agent run | Per turn, from the output item | None |
 
 Each evaluator is a criterion `{"type": "azure_ai_evaluator"}` run with the `--judge` deployment, else
 `FOUNDRY_EVAL_JUDGE_DEPLOYMENT`, else `gpt-4-1-mini`: `evaluator_name` `builtin.<name>` for a built-in evaluator, and
-for this repo's `toolbox_eval_<name>` at its catalog `evaluator_version`, with a threshold of 3. The defaults:
+for this repo's `toolbox_eval_<name>` at its catalog `evaluator_version`, with a threshold of 3. The defaults, except
+for transcripts, which get `intent_resolution` only ([Recorded transcripts](#recorded-transcripts)):
 
 | Evaluator | Scale | Fails a turn when |
 | --- | --- | --- |
@@ -965,7 +982,8 @@ gets the first of these verdicts that applies:
 
 A turn passes on `pass` or `skipped`, and the runner exits 0 only when every turn passed; with `--fail-on unjudged`, as
 live CI runs it, only `error` and `not_judged` turns make it exit 1. `report.py cloud` sets each verdict against the
-same turn's deterministic result: how often the judge and the checks agree, and which turns only one of them failed.
+same turn's deterministic result, or a transcript's human grade: how often the two agree, and which turns only one of
+them failed.
 
 On the sample suite (November 2026, judge `gpt-4-1-mini`), the old defaults agreed with the checks on 9 of 12 turns of a
 chained run, and every disagreement was a correct turn the judge failed: both tool-error turns on `tool_call_accuracy`,
@@ -974,6 +992,61 @@ and the recall turn of `c-recall` on `task_adherence` ([§13](#13-platform-behav
 disagreements. The current defaults passed all 12 turns, in about 130 s and 81,000 judge tokens, and all 10 first
 turns with `--target`. On a replayed `c-recall` run, `grounded_adherence` failed the three replies that made up a
 contract value (score 2) and passed the three that said it wasn't available.
+
+### Recorded transcripts
+
+`--transcripts FILES` judges conversations recorded elsewhere, such as a manual eval in which testers chatted with an
+agent and graded each answer by hand. That needs no access to the agent, and the human grades show how far the judge
+agrees with the graders. Each line of a file is a transcript (`schemas/transcript.schema.json`):
+
+| Field | Holds |
+| --- | --- |
+| `transcript_id` | Its id, unique over the files |
+| `messages` | The conversation: user and assistant messages taking turns, from the user's first to the assistant reply that's judged. A reply may list the `skills` it reported using |
+| `category` | A label for grouping, as in agent evals |
+| `rubric` | What the grader looked for, each a list: `good_answer`, `evidence`, `acceptable`, `must` and `red_flags` |
+| `expected_skills` | The skills the reply should use: `all`, groups of alternatives that each need one; `optional` ones it may add; and `text`, the expectation as written |
+| `human_grade` | The `verdict` (`pass`, `partial` or `fail`), and as the grader gave them the `status`, `score` (1 to 5), `color`, `findings`, `comments`, `routing` (`yes`, `partial` or `no`) with a `routing_note`, `skills_used` and `supporting_skills` |
+| `attachments`, `source`, `import_notes`, `notes` | Files that came with the conversation, such as images; the sheet, row and transcript file it came from; what the importer dropped or couldn't read, for a person to check; what the transcript shows |
+
+The runner sends the transcripts inline, as the calibration script sends its cases, to an evaluation named
+`toolbox-eval-transcripts-<hash>`. Each item's `query` is the messages before the last reply, the user's as
+`input_text` and the agent's as `output_text`, and its `response` is the last reply. Transcripts have no tool calls,
+results or definitions, so the default evaluator is `intent_resolution`, and the runner refuses this repo's evaluators
+and built-in `tool_*` ones, which would judge tool use they can't see. Each transcript gets a verdict as a turn does,
+which the console and `report.py cloud` set against the human grade instead of a deterministic result: only a `pass`
+grade passed, so a `partial` one counts as failed. The report lists the transcripts only the judge failed, with the
+evaluators that failed them, and those only the grader failed, with the grade and the grader's comments. The rubric and
+the expected skills aren't judged yet ([plan](plan.md#next)).
+
+`scripts/import_manual_evals.py` builds the files from a manual-eval sheet (`.xlsx`, read with openpyxl, or `.csv`)
+with a row per prompt, and a text file per conversation:
+
+```mermaid
+flowchart LR
+    sheet[("sheet<br/>a row per prompt")] --> cols["find the columns<br/>by their headers"]
+    cols --> cells["read the cells<br/>rubric sections, expected skills,<br/>skills used and routing, grade"]
+    txt[("response1.txt, …<br/>a file per row")] --> split["split the conversation<br/>at the tester's messages;<br/>take each reply's footer<br/>as its skills"]
+    cells & split --> build["a transcript<br/>with import notes"]
+    build --> check{"schema and<br/>cross-field rules"}
+    check -->|"valid"| out[("transcripts JSONL")]
+    check -->|"not valid"| skip(["row listed<br/>and left out"])
+```
+
+The first message is the prompt from the sheet, and the file starts with the agent's reply to it; each `You said` line
+(`--user-marker`) starts a later message from the tester, which runs to the next blank line. A `Skills used` footer
+(`--footer`) ends a reply and lists its skills, after a colon or on the lines below: the importer takes it out, keeps
+the skills, and drops any text after the last one. A reply with several footers holds several answers, as when the
+agent answered again, and the last is kept. A row's grade is its status's first line (`Correct`, `Partially correct`
+or `Incorrect`, or words such as pass and fail), with the bullets below it as findings. A row without a status is
+imported ungraded, and one whose status isn't a grade is left out. Every transcript's `import_notes` say what was
+dropped or couldn't be read. The importer exits 0 when every row imported, 1 when some were left out (writing nothing
+when none imported), and 2 on a setup error, such as a missing sheet, column or transcripts folder.
+
+Transcripts of real evals are client data. Keep them, their sheets and the importer's output in git-ignored folders
+(the importer warns when git doesn't ignore its output), and judge them only where the data's owner agrees, since the
+evaluation run keeps them in the Foundry project. The repo's example is synthetic: `data/manual-evals/example/`,
+imported as `data/transcripts/example.jsonl`.
 
 ## 9. Authentication and configuration
 
@@ -1101,6 +1174,7 @@ tool source that needs consent exits 2; the agent runner fails the affected turn
 `run_cloud_eval.py` exits 0 when every turn passed, 1 when one failed, errored or wasn't judged (with
 `--fail-on unjudged`, only when one errored or wasn't judged), and 2 on a setup error, an error from the evals API, or an
 evaluation run that failed, was canceled or didn't end in time.
+`scripts/import_manual_evals.py` exits 0 when every row imported, 1 when some were left out, and 2 on a setup error.
 `scripts/run_assert.py` exits 2 on usage errors and otherwise returns ASSERT's exit code.
 
 ## 12. Sample deployment
@@ -1201,6 +1275,9 @@ Deploy steps and current findings: [getting-started.md](getting-started.md) and 
   setting stopped them failing correct tool errors and recalled figures, so two prompt evaluators judge tool use and
   grounding instead. Their prompts live in the repo, so a change is reviewed like code; the runner registers them in the
   project's catalog, a version per definition, so every evaluation names the prompt it ran.
+- **Manual evals judged as recorded.** The judge sees the very replies the testers graded, so its verdicts can be set
+  against their grades before it replaces any of their work, and that needs no access to the agent they tested. The
+  importer reads the sheet and the saved conversations as testers keep them, and notes whatever it drops.
 - **Validate first.** Bad cases stop a run before any Azure call. Exit codes are the same across runners, so CI can tell
   setup problems from test failures.
 - **Results are local JSON.** Reports and baseline diffs read those files; telemetry is optional and is not the record.
@@ -1211,7 +1288,8 @@ Deploy steps and current findings: [getting-started.md](getting-started.md) and 
 - **No environment values in git.**
   - Tenant, subscription and resource identifiers live only in `.env`, `config/*.local.json` and
     `deploy/resources.local.md`, all git-ignored.
-  - Case data is synthetic.
+  - Case data is synthetic. Transcripts imported from real manual evals are client data and stay in git-ignored
+    folders; the importer warns when its output isn't ignored.
 - **Per-user identity as the signed-in user.**
   - The runners act as the `az login` user, so a test sees what that user's agent would.
   - Cases name no real user: `{{caller.*}}` placeholders fill in the identity at run time.
@@ -1236,6 +1314,7 @@ Deploy steps and current findings: [getting-started.md](getting-started.md) and 
 | Add agent scenarios | A JSONL file under `data/agent-evals/` |
 | Add an ASSERT behavior | A new config in `evals/configs/` (one behavior per config), run with `scripts/run_assert.py` |
 | Judge with other Foundry evaluators | `run_cloud_eval.py --evaluators` with built-in names (without `builtin.`); each set gets its own evaluation, and the report describes evaluators outside `CLOUD_REASONS` in general terms |
+| Judge a manual eval | Import its sheet and conversations into a git-ignored file with `scripts/import_manual_evals.py` (`--column FIELD=HEADER` for other headers; `--name`, `--user-marker` and `--footer` for other transcript layouts), then run `run_cloud_eval.py --transcripts FILE` ([Recorded transcripts](#recorded-transcripts)) |
 | Add or change one of this repo's evaluators | A judge prompt `evals/evaluators/<name>.md` that uses `{{query}}`, `{{response}}` and `{{tool_definitions}}` and answers with a reason, then a score from 1 to 5; the name and its catalog description in `CUSTOM_EVALUATORS` in `evals/run_cloud_eval.py`, its meaning in `CLOUD_REASONS`, and its name in the `expect` keys of `schemas/evaluator-calibration.schema.json`. The next run registers the new version. Check a changed prompt with `python -m evals.calibrate_evaluators --repetitions 3`, adding a calibration case for the failure that prompted the change: the judge varies |
 | Check a reply's figures without a judge | `"figures_from_tools": true` on the turn; `scripts/check_figures.py` measures the check on ASSERT transcripts |
 | Add an assertion type | `$defs.assertion` in `schemas/tool-test.schema.json`, `ASSERTION_FIELDS` in `evals/cases.py`, `check()` in `tooltests/run.py`, plus unit tests |

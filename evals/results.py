@@ -10,8 +10,9 @@ from pathlib import Path
 
 
 def result_id(r: dict) -> str:
-    """The case a result belongs to: its case_id (tool tests) or conversation#turn (agent turns)."""
-    return r.get("case_id") or f"{r['conversation_id']}#{r['turn_number']}"
+    """The case a result belongs to: its case_id (tool tests), transcript_id (recorded transcripts) or
+    conversation#turn (agent turns)."""
+    return r.get("case_id") or r.get("transcript_id") or f"{r['conversation_id']}#{r['turn_number']}"
 
 
 def by_case(results: list[dict]) -> dict[str, list[dict]]:
@@ -73,23 +74,25 @@ def evaluator_tally(results: list[dict]) -> dict[str, Counter]:
     return out
 
 
-def agreement(results: list[dict]) -> dict | None:
-    """How a cloud evaluation's verdicts compare with the deterministic checks of the agent run it judged, over the
-    results with both: a pass or fail verdict, and the checks' result. Counts every run of a repeated turn and lists
-    the turns where the two disagree. None when no result has both."""
-    both = [r for r in results if r.get("deterministic") and r.get("verdict") in ("pass", "fail")]
+def agreement(results: list[dict], reference: str = "deterministic") -> dict | None:
+    """How a cloud evaluation's verdicts compare with a reference verdict on the same replies, over the results with
+    both: a pass or fail verdict, and the reference's `passed`. The reference is the deterministic checks of the agent
+    run it judged ("deterministic"), or the human grade of recorded transcripts ("human", where only a pass grade
+    passed). Counts every run of a repeated turn and lists the turns where the two disagree. None when no result has
+    both."""
+    both = [r for r in results if r.get(reference) and r.get("verdict") in ("pass", "fail")]
     if not both:
         return None
-    pairs = [(r["verdict"] == "pass", bool(r["deterministic"]["passed"])) for r in both]
+    pairs = [(r["verdict"] == "pass", bool(r[reference]["passed"])) for r in both]
 
-    def turns(judge: bool, checks: bool) -> list[str]:
-        return list(dict.fromkeys(result_id(r) for r, pair in zip(both, pairs) if pair == (judge, checks)))
+    def turns(judge: bool, other: bool) -> list[str]:
+        return list(dict.fromkeys(result_id(r) for r, pair in zip(both, pairs) if pair == (judge, other)))
 
     cells = Counter(pairs)
     return {"results": len(both), "agree": cells[(True, True)] + cells[(False, False)],
             "both_passed": cells[(True, True)], "both_failed": cells[(False, False)],
-            "judge_only": cells[(False, True)], "checks_only": cells[(True, False)],
-            "judge_only_turns": turns(False, True), "checks_only_turns": turns(True, False)}
+            "judge_only": cells[(False, True)], "reference_only": cells[(True, False)],
+            "judge_only_turns": turns(False, True), "reference_only_turns": turns(True, False)}
 
 
 def write_run(folder: Path, record: Callable[[str], dict]) -> Path:

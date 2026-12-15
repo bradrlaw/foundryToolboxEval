@@ -13,7 +13,9 @@ agent connected to the toolbox, scored by deterministic checks, ASSERT and Found
 - Each failure carries a reason code (`Failure` in `evals\reasons.py`). Describe new codes in `TOOL_REASONS`,
   `AGENT_REASONS` or `CLOUD_REASONS`; `tests\test_reasons.py` checks.
 - Eval data is JSONL validated against `schemas\` plus the rules in `evals\cases.py` (`scripts\validate_eval_jsonl.py`).
-  Use synthetic data only.
+  Use synthetic data only. Transcripts imported from real manual evals (`scripts\import_manual_evals.py`) are client
+  data: keep them and their sheets in git-ignored folders, out of tracked files, and send them to Foundry only with the
+  owner's agreement.
 - The judge prompts of this repo's Foundry evaluators are `evals\evaluators\*.md`. A prompt change needs a live
   calibration run (`python -m evals.calibrate_evaluators`, cases in `data\evaluator-calibration\`) before it's trusted.
 - The overview deck `docs\foundry-toolbox-eval-overview.pptx` is built by `scripts\deck\`, which has its own

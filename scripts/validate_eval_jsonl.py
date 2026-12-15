@@ -1,8 +1,9 @@
-"""Validate tool-test, agent-eval and evaluator-calibration JSONL files against schemas/ plus cross-field rules.
+"""Validate eval case JSONL files against schemas/ plus cross-field rules.
 
-Usage: python scripts/validate_eval_jsonl.py [--kind tool|agent|calibration] FILE.jsonl [...]
-The kind is inferred from the folder (data/tool-tests, data/agent-evals, data/evaluator-calibration) or the first
-record.
+The files hold tool tests, agent evals, evaluator-calibration cases or recorded transcripts.
+Usage: python scripts/validate_eval_jsonl.py [--kind tool|agent|calibration|transcript] FILE.jsonl [...]
+The kind is inferred from the folder (data/tool-tests, data/agent-evals, data/evaluator-calibration,
+data/transcripts) or the first record.
 """
 import argparse
 import sys

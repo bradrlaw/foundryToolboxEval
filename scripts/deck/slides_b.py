@@ -120,6 +120,8 @@ def s08b_evaluators(prs, page):
                        "Foundry reads each turn by its stored response ID, with the earlier turns of its conversation, "
                        "so the agent isn't called again and the judge sees exactly the reply the deterministic checks "
                        "scored. With --target, Foundry calls the agent itself with the first turn of each conversation. "
+                       "With --transcripts, it judges the last reply of each conversation recorded in a manual eval, "
+                       "with intent_resolution, and report.py cloud sets each verdict beside the tester's grade. "
                        "Two evaluators are this repo's own: tool_use (the right calls with the right arguments) and "
                        "grounded_adherence (every fact comes from a tool result, and the reply follows the instructions). "
                        "Their judge prompts are in evals\\evaluators and are registered as toolbox_eval_<name>; the "

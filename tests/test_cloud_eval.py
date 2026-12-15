@@ -96,6 +96,15 @@ FOLLOW_UP = {"conversation_id": "lookup", "turn_number": 2, "user_message": "And
              "category": "follow-up"}
 WHO = {"conversation_id": "who", "turn_number": 1, "user_message": "Who am I?", "expected_tool_calls": [],
        "pass_criteria": "response_matches", "expected_response_pattern": "Ada", "category": "identity"}
+GRADED = {"verdict": "pass", "status": "Correct", "score": 5}
+PARTIAL = {"verdict": "partial", "status": "Partially correct", "score": 3, "comments": "No retail outlook."}
+
+
+def transcript(tid, **kw):
+    """A recorded transcript: a question, and the reply that's judged."""
+    return {"transcript_id": tid, "category": "stock", "messages": [
+        {"role": "user", "content": "What's Contoso's share price?"},
+        {"role": "assistant", "content": f"Reply {tid}.", "skills": ["get_stock_quote"]}], **kw}
 
 
 class ApiTests(unittest.TestCase):
@@ -290,6 +299,23 @@ class BuilderTests(unittest.TestCase):
         self.assertEqual(cloud.target_run("n", firsts, "my-agent", "2")["data_source"]["target"],
                          {"type": "azure_ai_agent", "name": "my-agent", "version": "2"})
 
+    def test_a_transcripts_last_reply_is_judged_with_the_conversation_before_it_sent_inline(self):
+        definition = cloud.eval_definition("transcripts", ("intent_resolution",), "judge-a")
+        self.assertRegex(definition["name"], r"^toolbox-eval-transcripts-[0-9a-f]{8}$")
+        self.assertEqual(definition["data_source_config"]["item_schema"], cloud.TRANSCRIPT_ITEM_SCHEMA)
+        self.assertEqual(definition["testing_criteria"][0]["data_mapping"],
+                         {"query": "{{item.query}}", "response": "{{item.response}}"})
+        case = transcript("t1")
+        case["messages"][1:1] = [{"role": "assistant", "content": "Which Contoso?", "skills": ["get_customer"]},
+                                 {"role": "user", "content": "Contoso Manufacturing."}]
+        source = cloud.transcripts_run("n", [case])["data_source"]
+        self.assertEqual(source["type"], "jsonl")
+        self.assertEqual(source["source"]["content"], [{"item": {"case": "t1", "query": [
+            {"role": "user", "content": [{"type": "input_text", "text": "What's Contoso's share price?"}]},
+            {"role": "assistant", "content": [{"type": "output_text", "text": "Which Contoso?"}]},
+            {"role": "user", "content": [{"type": "input_text", "text": "Contoso Manufacturing."}]}],
+            "response": [{"role": "assistant", "content": [{"type": "output_text", "text": "Reply t1."}]}]}}])
+
 
 class VerdictTests(unittest.TestCase):
     def verdict(self, *results, source="responses", **kw):
@@ -364,6 +390,18 @@ class JudgeTests(unittest.TestCase):
         out = cloud.judge_target([{**LOOKUP, "figures_from_tools": True}], [sent])
         self.assertEqual(out[0]["deterministic"]["failures"], ["figures no tool returned in the conversation: 4%"])
         self.assertEqual(out[0]["tool_calls"], [{"name": "sample___get_customer", "arguments": {"customer_id": "C1"}}])
+
+    def test_transcripts_are_matched_by_id_and_keep_their_human_grade(self):
+        cases = [transcript("t1", human_grade=GRADED), transcript("t2", human_grade=PARTIAL), transcript("t3")]
+        out = cloud.judge_transcripts(cases, [item(RESOLVES, case="t2"), item(RESOLVES, case="t1")])
+        self.assertEqual([(r["transcript_id"], r["verdict"]) for r in out],
+                         [("t1", "pass"), ("t2", "pass"), ("t3", "not_judged")])
+        self.assertEqual(out[1]["human"], {"passed": False, "verdict": "partial", "score": 3,
+                                           "status": "Partially correct", "comments": "No retail outlook."})
+        self.assertEqual(out[0]["human"]["passed"], True)
+        self.assertIsNone(out[2]["human"])
+        self.assertEqual((out[0]["category"], out[0]["skills"], out[0]["response"], out[0]["deterministic"]),
+                         ("stock", ["get_stock_quote"], "Reply t1.", None))
 
     def test_tool_call_arguments_sent_as_text_are_parsed(self):
         sent = [{"role": "assistant", "content": [{"type": "tool_call", "name": "t", "arguments": '{"a": 1}'},
@@ -523,14 +561,50 @@ class MainTests(unittest.TestCase):
                 self.assertTrue(body["name"].startswith(f"{label} first turns "))
                 self.assertIn(f"conversations to agent {label}\n", out)
 
+    def test_transcript_mode_judges_recorded_replies_against_their_human_grades(self):
+        path = self.dir / "transcripts.jsonl"
+        cases = (transcript("t1", human_grade=GRADED), transcript("t2", human_grade=PARTIAL), transcript("t3"))
+        path.write_text("".join(json.dumps(c) + "\n" for c in cases), encoding="utf-8")
+        vague = score("intent_resolution", 2, label="fail", passed=False, reason="Gives no price.")
+        self.api["output_items"].return_value = [item(RESOLVES, case="t1"), item(RESOLVES, case="t2"),
+                                                 item(vague, case="t3")]
+        code, saved, out, _ = self.main("--transcripts", str(path))
+        self.assertEqual(code, 1)
+        self.api["catalog_version"].assert_not_called()
+        self.api["eval_id"].assert_called_once_with(
+            cloud.eval_definition("transcripts", ("intent_resolution",), "gpt-4-1-mini"))
+        body = self.api["start"].call_args.args[1]
+        self.assertTrue(body["name"].startswith("3 transcripts "))
+        self.assertEqual(body["data_source"], cloud.transcripts_run(body["name"], list(cases))["data_source"])
+        self.assertIn("Judging the last reply of 3 recorded transcripts, 2 with a human grade\n", out)
+        self.assertIn("PASS t2 stock: intent_resolution 5 (human PARTIAL, score 3)\n", out)
+        self.assertIn("FAIL t3 stock: intent_resolution 2\n", out)
+        self.assertIn("Judge vs. human grade (partial counts as fail): agree on 1/2; judge failed only: none; "
+                      "human failed only: t2", out)
+        self.assertNotIn("Judge vs. checks", out)
+        self.assertEqual({k: saved[k] for k in ("source", "agent_name", "transcripts", "evaluators", "provenance")},
+                         {"source": "transcripts", "agent_name": None, "transcripts": [str(path)],
+                          "evaluators": ["intent_resolution"], "provenance": {"repo": {"commit": "abc1234",
+                                                                                       "dirty": False}}})
+        self.assertEqual([r["human"] and r["human"]["verdict"] for r in saved["results"]], ["pass", "partial", None])
+
     def test_setup_errors_exit_2_before_the_evaluation_starts(self):
         not_agent = self.dir / "cloud-run.json"
         not_agent.write_text(json.dumps({"kind": "cloud", "results": []}), encoding="utf-8")
+        empty, invalid = self.dir / "empty.jsonl", self.dir / "invalid.jsonl"
+        empty.write_text("", encoding="utf-8")
+        invalid.write_text(json.dumps({"transcript_id": "t1", "messages": []}) + "\n", encoding="utf-8")
         for argv, expected in (
-                (["x.json", "--target", "y.jsonl"], "not both"),
+                (["x.json", "--target", "y.jsonl"], "not more"),
+                (["--target", "y.jsonl", "--transcripts", "z.jsonl"], "not more"),
                 (["--agent", "a"], "--agent goes with --target"),
                 (["--agent-version", "2"], "--agent-version goes with --target"),
                 (["--target", "y.jsonl", "--max-turns", "2"], "--max-turns goes with an agent run"),
+                (["--transcripts", str(empty), "--max-turns", "2"], "--max-turns goes with an agent run"),
+                (["--transcripts", str(empty), "--evaluators", "tool_use,intent_resolution,tool_call_accuracy"],
+                 "transcripts have no tool calls or results to judge: drop tool_use, tool_call_accuracy"),
+                (["--transcripts", str(empty)], "no transcripts found"),
+                (["--transcripts", str(invalid)], "invalid transcripts:"),
                 ([], "no runs in"),
                 ([str(not_agent)], "is not an agent-eval run")):
             code, saved, _, err = self.main(*argv)

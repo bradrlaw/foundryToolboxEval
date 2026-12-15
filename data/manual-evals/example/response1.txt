@@ -1,0 +1,3 @@
+Contoso Manufacturing (CTSO) last traded at $84.12, down 0.6% on the day, for a market cap of about $12.4 billion. The quote is from 13 October 2026, 4:00 PM UTC.
+
+Skills used: get_customer, get_stock_quote

@@ -1,0 +1,7 @@
+Tailspin Logistics is a manufacturing customer in Europe. Its market cap is about $1.2 billion, and its shares trade near $18. Manufacturing has a neutral outlook, with 1.8% growth over the past year.
+
+**Skills used**
+get_customer
+get_market_conditions
+
+Contoso CRM

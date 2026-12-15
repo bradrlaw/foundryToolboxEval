@@ -49,8 +49,17 @@ class CloudVerdictTests(unittest.TestCase):
             self.judged("c", "pass", False), self.judged("d", "fail", False),
             self.judged("e", "error", True), self.judged("f", "not_judged", False), self.judged("g", "pass", None)])
         self.assertEqual(found, {"results": 5, "agree": 2, "both_passed": 1, "both_failed": 1, "judge_only": 2,
-                                 "checks_only": 1, "judge_only_turns": ["b"], "checks_only_turns": ["c"]})
+                                 "reference_only": 1, "judge_only_turns": ["b"], "reference_only_turns": ["c"]})
         self.assertIsNone(results.agreement([self.judged("e", "error", True), self.judged("g", "pass", None)]))
+
+    def test_agreement_with_the_human_grade_of_transcripts(self):
+        judged = [{"transcript_id": "t1", "verdict": "pass", "human": {"passed": True}, "deterministic": None},
+                  {"transcript_id": "t2", "verdict": "pass", "human": {"passed": False}, "deterministic": None},
+                  {"transcript_id": "t3", "verdict": "fail", "human": None, "deterministic": None}]
+        self.assertEqual(results.agreement(judged, reference="human"),
+                         {"results": 2, "agree": 1, "both_passed": 1, "both_failed": 0, "judge_only": 0,
+                          "reference_only": 1, "judge_only_turns": [], "reference_only_turns": ["t2"]})
+        self.assertIsNone(results.agreement(judged))
 
 
 class WriteRunTests(unittest.TestCase):

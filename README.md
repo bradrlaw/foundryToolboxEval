@@ -6,7 +6,8 @@ Evaluate how well a Microsoft Foundry **toolbox** works, at two levels:
    endpoint and assert on correctness, schema conformance, error handling, and latency.
 2. **Agent evals** - run a Foundry agent connected to the toolbox against scenarios and check
    that it selects the right tools, passes the right arguments, and gives a good answer: with deterministic checks,
-   with Microsoft ASSERT as an LLM judge, or with evaluators in Foundry (this repo's own and built-in ones).
+   with Microsoft ASSERT as an LLM judge, or with evaluators in Foundry (this repo's own and built-in ones). Foundry's
+   evaluators can also judge conversations recorded in manual evals, beside their human grades.
 
 Terminology: *tests* call the toolbox directly; *evals* involve an agent.
 
@@ -21,10 +22,11 @@ Docs: [getting started](docs/getting-started.md) (deploy and run the samples), [
 | --- | --- |
 | `tooltests/` | Tool-test runner: an MCP client for the toolbox endpoint |
 | `evals/` | Deterministic agent-eval runner and its figure check (`figures.py`), Foundry cloud-evaluation runner (`run_cloud_eval.py`) with its judge prompts (`evaluators/`) and their calibration (`calibrate_evaluators.py`), the agent target ASSERT calls (`foundry_agent/target.py`), ASSERT configs (`configs/`), shared auth, case loading, retries and telemetry |
-| `schemas/` | JSON Schemas for tool-test, agent-eval and evaluator-calibration JSONL |
+| `schemas/` | JSON Schemas for tool-test, agent-eval, evaluator-calibration and recorded-transcript JSONL |
 | `data/tool-tests/`, `data/agent-evals/`, `data/evaluator-calibration/` | Tool-test cases, agent-eval scenarios, and turns with the verdicts this repo's evaluators should give them (JSONL) |
+| `data/manual-evals/example/`, `data/transcripts/` | A synthetic manual-eval sheet with its saved conversations, and the recorded transcripts imported from it (JSONL) |
 | `config/` | Optional target config example; `*.local.json` is git-ignored |
-| `scripts/` | `validate_eval_jsonl.py`, `report.py`, `run_assert.py` (ASSERT wrapper), `check_figures.py` (the figure check against ASSERT's judge), `deploy_toolbox.py` (connection + toolbox, no auth or OAuth2 identity passthrough), `deploy_agent.py`, `setup_entra.py` (Entra apps for the Entra sample), `deck/` (builds the overview deck) |
+| `scripts/` | `validate_eval_jsonl.py`, `report.py`, `import_manual_evals.py` (manual-eval sheets to recorded transcripts), `run_assert.py` (ASSERT wrapper), `check_figures.py` (the figure check against ASSERT's judge), `deploy_toolbox.py` (connection + toolbox, no auth or OAuth2 identity passthrough), `deploy_agent.py`, `setup_entra.py` (Entra apps for the Entra sample), `deck/` (builds the overview deck) |
 | `sample-mcp-server/` | Synthetic MCP server (`get_customer`, `get_market_conditions`, `get_stock_quote`) to deploy and test against; run locally with `.\.venv\Scripts\python sample-mcp-server\server.py` (`http://localhost:8000/mcp`). With `AUTH_MODE=entra` it accepts only Entra user tokens, filters customers by the caller's app roles and adds `whoami` |
 | `deploy/` | Notes and findings for the deployed sample toolbox |
 | `docs/` | Setup guides, architecture, telemetry, plan, overview deck |
@@ -36,7 +38,8 @@ Docs: [getting started](docs/getting-started.md) (deploy and run the samples), [
 
 Working: sample MCP server, tool-test runner, deterministic agent-eval runner with a figure check, ASSERT behavior
 configs, Foundry cloud evaluation with this repo's evaluators (calibrated against turns with known verdicts) and
-built-in ones, reports that show why cases failed, App Insights telemetry, offline CI, daily live runs in CI
+built-in ones, an importer for manual evals whose recorded conversations Foundry's evaluators judge beside the human
+grades, reports that show why cases failed, App Insights telemetry, offline CI, daily live runs in CI
 ([docs/live-ci.md](docs/live-ci.md)), and per-user Entra identity through OAuth2 identity passthrough
 ([docs/entra.md](docs/entra.md)).
 
@@ -126,7 +129,7 @@ Versions are read from `FOUNDRY_PROJECT_ENDPOINT` only and are null when they ca
 running them:
 
 ```powershell
-.\.venv\Scripts\python scripts\validate_eval_jsonl.py "data\tool-tests\*.jsonl" "data\agent-evals\*.jsonl" "data\evaluator-calibration\*.jsonl"
+.\.venv\Scripts\python scripts\validate_eval_jsonl.py "data\tool-tests\*.jsonl" "data\agent-evals\*.jsonl" "data\evaluator-calibration\*.jsonl" "data\transcripts\*.jsonl"
 ```
 
 ## Agent evals with ASSERT
@@ -222,6 +225,40 @@ returns an error 2 of 5 for making no successful retry, and `task_adherence` fai
 lookup, since it sees earlier turns without their tool results. This repo's evaluators, which replaced them as defaults,
 pass all 12 turns and fail a recalled figure the agent made up.
 
+## Manual evals (recorded transcripts)
+
+Testers who grade an agent by hand often keep a sheet with a row per prompt (what a good answer looks like, the skills
+the agent should use, their grade and comments) and save each conversation as a text file.
+`scripts\import_manual_evals.py` turns them into recorded transcripts (`schemas\transcript.schema.json`), and
+`run_cloud_eval --transcripts` has Foundry's evaluators judge each transcript's last reply, with the conversation
+before it, and sets each verdict beside the human grade. That measures how far a judge agrees with the graders before
+it takes over any of their work. The synthetic example in `data\manual-evals\example\` shows the format:
+
+```powershell
+.\.venv\Scripts\python scripts\import_manual_evals.py data\manual-evals\example\manual-evals.csv --out data\transcripts\example.jsonl
+.\.venv\Scripts\python -m evals.run_cloud_eval --transcripts data\transcripts\example.jsonl
+.\.venv\Scripts\python scripts\report.py cloud
+```
+
+The importer reads `.xlsx` or `.csv` sheets and finds columns by their header, such as `ID`, `Prompt`, `Rubric`,
+`Expected Skills`, `Status` and `Score` (`--column FIELD=HEADER` names others). Each row's conversation is
+`response{id}.txt` (`--name`) in the sheet's folder (`--transcripts`): it starts with the agent's reply to the prompt, a
+`You said` line (`--user-marker`) starts each later message from the tester, and a reply's `Skills used` footer
+(`--footer`) is kept as the skills it reported. A transcript keeps the rubric's sections, the expected skills as groups
+of alternatives, the grade (`pass`, `partial` or `fail` from the status, with the score, color, findings, comments and
+routing), files named after the transcript as attachments, and `import_notes` on anything the importer dropped. Rows it
+can't read, such as one with no transcript or an unknown grade, are listed and left out. It exits 0 when every row
+imported, 1 when some were left out, and 2 on a setup error; its docstring has the details.
+
+Transcripts carry no tool calls or results, so `--transcripts` judges with `intent_resolution` by default and refuses
+this repo's evaluators and built-in `tool_*` ones. The console and the report show where the judge and the graders
+agree, a partial grade counting as failed. The rubrics and expected skills are kept for checks still to come
+([plan](docs/plan.md#next)).
+
+Transcripts of real evals are client data. Keep the sheet, the conversations and the importer's output in a
+git-ignored folder (the importer warns when git doesn't ignore its output), and judge them only where the data's owner
+agrees: the evaluation run keeps them in the Foundry project.
+
 ## Reports
 
 ```powershell
@@ -241,7 +278,8 @@ if every run passed, in the totals, categories and regressions alike; they add p
 and list a failure that recurs over a turn's runs once, for example `[2/3 runs]`. The cloud report adds the judge and
 evaluators, verdict counts, a table of each evaluator's passes, failures, errors and turns it didn't apply to, the judge's
 tokens (and in target mode the agent's), and *Judge vs. deterministic checks*: how often the two agree, and the turns
-only one of them failed. The ASSERT report adds what the run ran
+only one of them failed. For recorded transcripts it has *Judge vs. human grade* instead, which lists the transcripts
+only the grader failed with the grade and the grader's comments. The ASSERT report adds what the run ran
 against (from `provenance.json`, and what changed since a baseline that has one), each violation with the judge's
 justification per dimension, and
 the error for each case it couldn't score (for example the Responses API's error code and message).

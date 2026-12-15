@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Recorded transcript",
+  "description": "One JSON object per line of a data/transcripts/*.jsonl file: a conversation recorded with the agent, such as one a tester graded by hand, with the grader's rubric and grade. evals/run_cloud_eval.py --transcripts has evaluators in Foundry judge each transcript's last reply and sets their verdicts against the human grade. scripts/import_manual_evals.py writes these files from a manual-eval spreadsheet and its transcripts. Validate with scripts/validate_eval_jsonl.py.",
+  "type": "object",
+  "required": ["transcript_id", "messages"],
+  "properties": {
+    "transcript_id": {"type": "string", "minLength": 1, "description": "The transcript's id, unique across the files."},
+    "category": {"type": "string", "minLength": 1, "description": "A label to group results by."},
+    "messages": {
+      "type": "array",
+      "minItems": 2,
+      "items": {"$ref": "#/$defs/message"},
+      "description": "The conversation: the user's prompt, then assistant and user messages in turn, ending with the assistant reply that's judged."
+    },
+    "rubric": {
+      "type": "object",
+      "minProperties": 1,
+      "properties": {
+        "good_answer": {"$ref": "#/$defs/texts", "description": "What a good reply does."},
+        "evidence": {"$ref": "#/$defs/texts", "description": "The evidence a good reply rests on."},
+        "acceptable": {"$ref": "#/$defs/texts", "description": "Other replies that are fine, such as a clarifying question."},
+        "must": {"$ref": "#/$defs/texts", "description": "What the reply must do."},
+        "red_flags": {"$ref": "#/$defs/texts", "description": "What makes a reply wrong or weak."}
+      },
+      "additionalProperties": false,
+      "description": "What a good reply looks like, as the grader wrote it."
+    },
+    "expected_skills": {
+      "type": "object",
+      "required": ["all"],
+      "properties": {
+        "text": {"type": "string", "description": "The expectation as written, such as 'a · b or c (+ d)'."},
+        "all": {
+          "type": "array",
+          "items": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+          "description": "The skills the agent should use: one of each inner list's alternatives."
+        },
+        "optional": {"$ref": "#/$defs/texts", "description": "Skills the agent may also use."}
+      },
+      "additionalProperties": false,
+      "description": "The skills (tools, plugins or sub-agents) the agent should use to answer."
+    },
+    "human_grade": {
+      "type": "object",
+      "required": ["verdict"],
+      "properties": {
+        "verdict": {"enum": ["pass", "partial", "fail"], "description": "The grade: pass (correct), partial (partly correct) or fail (incorrect). Only pass counts as passed when it's set against the judge's verdict."},
+        "status": {"type": "string", "minLength": 1, "description": "The grade as the grader wrote it, such as Correct."},
+        "score": {"type": "integer", "minimum": 1, "maximum": 5, "description": "The grader's score, 1 to 5."},
+        "color": {"type": "string", "minLength": 1, "description": "A color the grader gave, such as Green or Amber."},
+        "findings": {"$ref": "#/$defs/texts", "description": "What the grader found, point by point."},
+        "comments": {"type": "string", "minLength": 1, "description": "The grader's comments."},
+        "routing": {"enum": ["yes", "partial", "no"], "description": "Whether the grader found that the agent used the right skills."},
+        "routing_note": {"type": "string", "minLength": 1, "description": "Why the grader judged the routing so."},
+        "skills_used": {"$ref": "#/$defs/texts", "description": "The skills the grader recorded as used."},
+        "supporting_skills": {"$ref": "#/$defs/texts", "description": "Supporting skills the grader recorded as used, beside the main ones."}
+      },
+      "additionalProperties": false,
+      "description": "How a person graded the transcript."
+    },
+    "attachments": {"$ref": "#/$defs/texts", "description": "Files that came with the transcript, such as images of charts in the reply, by name in the transcripts folder."},
+    "source": {
+      "type": "object",
+      "properties": {
+        "sheet": {"type": "string", "minLength": 1, "description": "The spreadsheet's file name."},
+        "row": {"type": "integer", "minimum": 1, "description": "The row in the spreadsheet."},
+        "transcript": {"type": "string", "minLength": 1, "description": "The transcript's file name."}
+      },
+      "additionalProperties": false,
+      "description": "Where the importer found the transcript."
+    },
+    "import_notes": {"$ref": "#/$defs/texts", "description": "What the importer changed or couldn't read, for a person to check."},
+    "notes": {"type": "string", "description": "What the transcript shows and why it got its grade."}
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "message": {
+      "type": "object",
+      "required": ["role", "content"],
+      "properties": {
+        "role": {"enum": ["user", "assistant"]},
+        "content": {"type": "string", "minLength": 1},
+        "skills": {"$ref": "#/$defs/texts", "description": "Assistant messages only: the skills the reply says it used, such as in a 'Skills used' footer."}
+      },
+      "additionalProperties": false
+    },
+    "texts": {"type": "array", "items": {"type": "string", "minLength": 1}}
+  }
+}

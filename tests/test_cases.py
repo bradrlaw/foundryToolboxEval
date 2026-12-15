@@ -30,7 +30,7 @@ class DataFileTests(unittest.TestCase):
         self.assertTrue(files)
         cases, problems = check_files(files)
         self.assertEqual(problems, [])
-        self.assertEqual(set(cases), {"tool", "agent", "calibration"})
+        self.assertEqual(set(cases), {"tool", "agent", "calibration", "transcript"})
 
 
 class ToolCaseTests(unittest.TestCase):
@@ -137,6 +137,42 @@ class CalibrationCaseTests(unittest.TestCase):
         self.assertIn("duplicate case 'k1'", p[0])
 
 
+class TranscriptCaseTests(unittest.TestCase):
+    @staticmethod
+    def transcript(*roles: str, **kw) -> dict:
+        return {"transcript_id": "t1", "messages": [{"role": r, "content": f"{r} {i}"} for i, r in enumerate(roles)],
+                **kw}
+
+    def test_valid_transcript(self):
+        case = self.transcript("user", "assistant", "user", "assistant", rubric={"red_flags": ["made-up numbers"]},
+                               human_grade={"verdict": "partial", "score": 3})
+        case["messages"][-1]["skills"] = ["get_stock_quote"]
+        self.assertEqual(problems_for("transcript", case), [])
+
+    def test_messages_take_turns_from_the_users_to_the_judged_reply(self):
+        self.assertIn("must take turns", problems_for("transcript", self.transcript("user", "user", "assistant"))[0])
+        self.assertIn("end with the assistant reply that's judged",
+                      problems_for("transcript", self.transcript("user", "assistant", "user"))[0])
+        self.assertIn("start with the user's message",
+                      problems_for("transcript", self.transcript("assistant", "user"))[0])
+
+    def test_only_assistant_messages_report_skills(self):
+        case = self.transcript("user", "assistant")
+        case["messages"][0]["skills"] = ["x"]
+        p = problems_for("transcript", case)
+        self.assertEqual(len(p), 1)
+        self.assertIn("$.messages[0].skills: only an assistant message reports skills", p[0])
+
+    def test_grades_and_duplicate_ids(self):
+        bad_verdict = self.transcript("user", "assistant", human_grade={"verdict": "ok"})
+        self.assertIn("is not one of ['pass', 'partial', 'fail']", problems_for("transcript", bad_verdict)[0])
+        bad_score = self.transcript("user", "assistant", human_grade={"verdict": "pass", "score": 6})
+        self.assertIn("is greater than the maximum of 5", problems_for("transcript", bad_score)[0])
+        p = problems_for("transcript", self.transcript("user", "assistant"), self.transcript("user", "assistant"))
+        self.assertEqual(len(p), 1)
+        self.assertIn("duplicate transcript_id 't1'", p[0])
+
+
 class PlaceholderTests(unittest.TestCase):
     def test_unknown_fields_are_flagged(self):
         problems = problems_for("tool", call(arguments={"id": "{{caller.email}}"}))
@@ -184,9 +220,11 @@ class KindDetectionTests(unittest.TestCase):
         self.assertEqual(detect_kind(ROOT / "data" / "tool-tests" / "x.jsonl"), "tool")
         self.assertEqual(detect_kind(ROOT / "data" / "agent-evals" / "x.jsonl"), "agent")
         self.assertEqual(detect_kind(ROOT / "data" / "evaluator-calibration" / "x.jsonl"), "calibration")
+        self.assertEqual(detect_kind(ROOT / "data" / "transcripts" / "x.jsonl"), "transcript")
         self.assertEqual(detect_kind(Path("elsewhere/x.jsonl"), {"conversation_id": "c"}), "agent")
         self.assertEqual(detect_kind(Path("elsewhere/x.jsonl"), {"case_id": "c"}), "tool")
         self.assertEqual(detect_kind(Path("elsewhere/x.jsonl"), {"case": "c", "expect": {}}), "calibration")
+        self.assertEqual(detect_kind(Path("elsewhere/x.jsonl"), {"transcript_id": "t", "messages": []}), "transcript")
         self.assertIsNone(detect_kind(Path("elsewhere/x.jsonl"), {}))
 
     def test_expand_paths_globs(self):
@@ -194,7 +232,7 @@ class KindDetectionTests(unittest.TestCase):
         self.assertTrue(files)
         self.assertTrue(all(f.suffix == ".jsonl" for f in files))
         self.assertEqual({detect_kind(f) for f in expand_paths([ROOT / "data" / "**" / "*.jsonl"])},
-                         {"tool", "agent", "calibration"})
+                         {"tool", "agent", "calibration", "transcript"})
         self.assertEqual(expand_paths(["missing.jsonl"]), [Path("missing.jsonl")])
 
 

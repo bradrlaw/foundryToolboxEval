@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 from evals.reasons import AGENT_REASONS, CLOUD_REASONS, TOOL_REASONS, summary_line, tally
-from evals.run_cloud_eval import DEFAULT_EVALUATORS
+from evals.run_cloud_eval import DEFAULT_EVALUATORS, TRANSCRIPT_EVALUATORS
 from evals.toolbox_errors import AGENT_NOT_RUN
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -30,7 +30,7 @@ class ReasonTests(unittest.TestCase):
             self.assertLessEqual(written, set(described), path.name)
         self.assertLessEqual(AGENT_NOT_RUN, set(AGENT_REASONS))
         # A cloud evaluation fails a turn with the failing evaluator's name as the reason.
-        self.assertLessEqual(set(DEFAULT_EVALUATORS), set(CLOUD_REASONS))
+        self.assertLessEqual(set(DEFAULT_EVALUATORS) | set(TRANSCRIPT_EVALUATORS), set(CLOUD_REASONS))
 
     def test_tool_outcomes_are_described(self):
         # A call that ends in an unexpected outcome fails with the outcome as its reason.

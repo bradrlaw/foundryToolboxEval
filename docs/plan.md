@@ -72,6 +72,11 @@ Checks: expected tool calls (+ param matching), `must_not_call`, response regex 
   `output_text`, which the evaluators require. The calibration turns and their expected verdicts are in
   `data/evaluator-calibration/`; `python -m evals.calibrate_evaluators` has Foundry judge them again and lists every
   verdict that differs, so a changed prompt or judge model can be checked (none of 66 differed over 3 runs).
+- Manual evals: started. `scripts/import_manual_evals.py` turns a manual-eval sheet (a rubric, the expected skills and
+  a human grade per prompt) and its saved conversations into recorded transcripts, and
+  `python -m evals.run_cloud_eval --transcripts` has Foundry's evaluators judge each transcript's last reply and sets
+  the verdicts beside the human grades, a partial grade counting as failed. Transcripts of real evals are client data
+  and stay in git-ignored folders; the repo's example is synthetic (`data/manual-evals/`, `data/transcripts/`).
 - Agent scoring: done. `--repetitions N` reruns every conversation from a fresh history; a turn passes only if every
   run passes, and the console and reports add pass@1, pass@N, pass^N and the flaky turns. `max_tool_calls` fails a turn
   that makes too many calls, and every turn that checks its calls records `extra_calls`, the calls beyond those expected.
@@ -90,7 +95,10 @@ Checks: expected tool calls (+ param matching), `must_not_call`, response regex 
 - Evaluator calibration: `schemas/evaluator-calibration.schema.json` (`data/evaluator-calibration/`): a turn as this
   repo's evaluators see it (`query`, `response`, `tool_definitions`), the verdict each should give (`expect`) and why
   (`notes`)
-- All three are validated by `evals/cases.py` (JSON Schema plus cross-field rules) on load and by
+- Recorded transcripts: `schemas/transcript.schema.json` (`data/transcripts/`): a conversation whose last reply is
+  judged, with what a manual eval recorded about it (`rubric`, `expected_skills`, `human_grade`); written by
+  `scripts/import_manual_evals.py`
+- All four are validated by `evals/cases.py` (JSON Schema plus cross-field rules) on load and by
   `scripts/validate_eval_jsonl.py`.
 
 ## Milestones
@@ -114,6 +122,9 @@ Checks: expected tool calls (+ param matching), `must_not_call`, response regex 
 
 ## Next
 
+- Manual evals: a rubric judge, a prompt evaluator that scores a reply against its transcript's rubric; a check of the
+  skills a reply used against the expected ones, reported beside the judge's verdict; then calibrate both on the human
+  grades (status agreement, score within one).
 - Identity: several test identities in one run (a role matrix, each case tagged with the identity it expects); the Entra
   suites in live CI, which need a test user who has consented; hosted agents, which forward `x-agent-foundry-call-id` to
   the toolbox; recheck `UserEntraToken` for custom audiences; confirm consent survives the connection's refresh-token

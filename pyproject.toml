@@ -23,6 +23,7 @@ dependencies = [
 [project.optional-dependencies]
 assert = ["assert-ai[azure-auth]>=0.3"]
 appinsights = ["azure-monitor-opentelemetry-exporter>=1.0.0b50"]
+xlsx = ["openpyxl>=3.1,<4"]
 
 [tool.setuptools]
 packages = ["evals", "evals.foundry_agent", "tooltests"]

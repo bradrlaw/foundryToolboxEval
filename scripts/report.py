@@ -6,7 +6,8 @@ commit) and, against a baseline, what of that changed. Agent reports say how lat
 (history chain or replay). Agent runs repeated with --repetitions count a turn as passed
 only if every run passed, and add pass@1, pass@k and pass^k and the flaky turns. Agent reports also count the tool
 calls beyond those each turn expects. Cloud reports (evals/run_cloud_eval.py) add what was judged, the judge and its
-tokens, each evaluator's verdicts, and where the judge and the deterministic checks disagree. ASSERT reports list
+tokens, each evaluator's verdicts, and where the judge disagrees with the deterministic checks or, for recorded
+transcripts, with the human grade. ASSERT reports list
 each violation with the judge's justification, and the cases that weren't scored with the target's error; with the
 provenance.json that scripts/run_assert.py writes, they also say what the run ran against, its history mode, agent
 calls and tokens.
@@ -286,6 +287,9 @@ def cloud_intro(run: dict) -> list[str]:
                 "and judged its reply.")
         if left := run.get("left_out"):
             what += f" Later turns left out (a target run can't continue a conversation): {len(left)}."
+    elif run.get("source") == "transcripts":
+        files = ", ".join(f"`{f}`" for f in run.get("transcripts") or []) or "the files"
+        what = f"Judged the last reply of each recorded transcript in {files}, with the conversation before it."
     else:
         what = (f"Judged the stored responses of agent run `{run.get('agent_run')}`; the evaluators saw up to "
                 f"{run.get('max_turns')} turns of each conversation.")
@@ -309,26 +313,53 @@ def cloud_intro(run: dict) -> list[str]:
     return lines + [""]
 
 
+def _listed(cases: dict[str, list[dict]], turns: list[str], why) -> str:
+    """Turns with the reasons why(result) gives over their runs."""
+    return ", ".join(f"`{t}` ({', '.join(dict.fromkeys(k for r in cases[t] for k in why(r))) or 'no reason'})"
+                     for t in turns) or "none"
+
+
 def judge_vs_checks(results: list[dict]) -> list[str]:
     """How a cloud evaluation's verdicts compare with the deterministic checks of the same replies, with the turns
     where they disagree and why the side that failed them did."""
     if not (a := agreement(results)):
         return []
     cases = by_case(results)
-
-    def listed(turns: list[str], why) -> str:
-        return ", ".join(f"`{t}` ({', '.join(dict.fromkeys(k for r in cases[t] for k in why(r))) or 'no reason'})"
-                         for t in turns) or "none"
-
     return ["", "## Judge vs. deterministic checks", "",
             f"Of the {a['results']} replies with a pass or fail verdict and a checks result, the judge and the checks "
             f"agree on {a['agree']}.", "",
             "| | Checks passed | Checks failed |", "| --- | ---: | ---: |",
-            f"| Judge passed | {a['both_passed']} | {a['checks_only']} |",
+            f"| Judge passed | {a['both_passed']} | {a['reference_only']} |",
             f"| Judge failed | {a['judge_only']} | {a['both_failed']} |", "",
-            f"- Failed by the judge only: {listed(a['judge_only_turns'], lambda r: r.get('reasons') or [])}",
+            f"- Failed by the judge only: {_listed(cases, a['judge_only_turns'], lambda r: r.get('reasons') or [])}",
             "- Failed by the checks only: "
-            + listed(a["checks_only_turns"], lambda r: (r.get("deterministic") or {}).get("reasons") or [])]
+            + _listed(cases, a["reference_only_turns"], lambda r: (r.get("deterministic") or {}).get("reasons") or [])]
+
+
+def _grade(human: dict) -> str:
+    """A human grade as the grader gave it: status (else verdict) and score, then the comments."""
+    text = str(human.get("status") or human.get("verdict"))
+    if human.get("score") is not None:
+        text += f", score {human['score']}"
+    return f"({text})" + (f": {_clip(human['comments'])}" if human.get("comments") else "")
+
+
+def judge_vs_human(results: list[dict]) -> list[str]:
+    """How a cloud evaluation's verdicts on recorded transcripts compare with their human grades, where only a pass
+    grade passed: the transcripts where they disagree, with why the judge failed them, or the grade and the grader's
+    comments."""
+    if not (a := agreement(results, "human")):
+        return []
+    cases = by_case(results)
+    human_only = [f"  - `{t}` {_grade(cases[t][0]['human'])}" for t in a["reference_only_turns"]]
+    return ["", "## Judge vs. human grade", "",
+            f"Of the {a['results']} transcripts with a pass or fail verdict and a human grade, the judge and the "
+            f"grader agree on {a['agree']}. A partial grade counts as failed.", "",
+            "| | Human passed | Human failed |", "| --- | ---: | ---: |",
+            f"| Judge passed | {a['both_passed']} | {a['reference_only']} |",
+            f"| Judge failed | {a['judge_only']} | {a['both_failed']} |", "",
+            f"- Failed by the judge only: {_listed(cases, a['judge_only_turns'], lambda r: r.get('reasons') or [])}",
+            "- Failed by the human only:" + ("" if human_only else " none"), *human_only]
 
 
 def cloud_meanings(run: dict) -> dict[str, str]:
@@ -477,7 +508,7 @@ def main() -> None:
             text = case_report("Agent evals", current, baseline, AGENT_REASONS)
         else:
             text = case_report("Cloud evaluation", current, baseline, cloud_meanings(current), cloud_intro(current),
-                               judge_vs_checks(current["results"]))
+                               judge_vs_checks(current["results"]) + judge_vs_human(current["results"]))
 
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)

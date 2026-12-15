@@ -8,6 +8,7 @@ azure-identity==1.27.0
 python-dotenv==1.2.4
 opentelemetry-sdk==1.45.2
 azure-monitor-opentelemetry-exporter==1.0.0b59
+openpyxl==3.1.5
 # Do not add azure-ai-projects: it needs openai>=3, which conflicts with assert-ai.
 
 # Makes evals and tooltests importable from anywhere (python -m ..., tests, ASSERT targets).
